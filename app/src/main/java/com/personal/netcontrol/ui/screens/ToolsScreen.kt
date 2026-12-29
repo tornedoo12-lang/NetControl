@@ -56,6 +56,7 @@ fun ToolsScreen(
         "signal" -> WifiSignalToolView(state, onRefreshSignal) { activeTool = null }
         "lan" -> LanScanToolView(state, onScanLan) { activeTool = null }
         "source" -> SourceCodeToolView { activeTool = null }
+        "fixture" -> if (com.personal.netcontrol.BuildConfig.DEBUG) SanitizedFixtureToolView(state) { activeTool = null } else activeTool = null
         else -> {
             LazyColumn(
                 modifier = Modifier
@@ -123,6 +124,14 @@ fun ToolsScreen(
                                 ToolCard("كود وسورس البرنامج", "عرض ونسخ ملفات الكود", Icons.Rounded.Code, NcColors.SoftViolet, Modifier.weight(1f)) {
                                     activeTool = "source"
                                 }
+                            }
+                        }
+                        if (com.personal.netcontrol.BuildConfig.DEBUG) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ToolCard("عيّنة تشخيص منقّحة", "بدون أسرار أو MAC (DEBUG)", Icons.Rounded.BugReport, NcColors.CyanGlow, Modifier.weight(1f)) {
+                                    activeTool = "fixture"
+                                }
+                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }
@@ -766,3 +775,198 @@ private fun SourceCodeToolView(onBack: () -> Unit) {
     }
 }
 
+@Composable
+private fun SanitizedFixtureToolView(
+    state: AppUiState,
+    onBack: () -> Unit
+) {
+    val nc = LocalNcColors.current
+    val context = LocalContext.current
+    var includeSanitizedLogs by remember { mutableStateOf(false) }
+    var reviewedConfirmed by remember { mutableStateOf(false) }
+    var copiedFeedback by remember { mutableStateOf(false) }
+
+    val fixtureJson = remember(
+        state.overview,
+        state.dslInfo,
+        state.wifi24,
+        state.wifi5,
+        state.devices,
+        state.diagnosticLogs,
+        includeSanitizedLogs
+    ) {
+        val ov = state.overview
+        val dsl = state.dslInfo
+        val sections = linkedMapOf<String, Any?>(
+            "overview" to org.json.JSONObject().apply {
+                put("modelName", ov?.modelName.orEmpty())
+                put("firmwareVersion", ov?.firmwareVersion.orEmpty())
+                put("connectionQuality", ov?.connectionQuality.orEmpty())
+                put("connectedCount", ov?.connectedCount ?: 0)
+            },
+            "dsl" to org.json.JSONObject().apply {
+                put("status", dsl.status)
+                put("modulation", dsl.modulation)
+                put("downRateMbps", dsl.downRateMbps)
+                put("upRateMbps", dsl.upRateMbps)
+                put("snrDownDb", dsl.snrDownDb)
+                put("snrUpDb", dsl.snrUpDb)
+                put("attnDownDb", dsl.attnDownDb)
+                put("attnUpDb", dsl.attnUpDb)
+                put("channelType", dsl.channelType)
+                put("rateUnitNote", dsl.rateUnitNote)
+            },
+            "wifiSchema" to org.json.JSONArray().apply {
+                listOf(state.wifi24, state.wifi5).forEach { w ->
+                    put(org.json.JSONObject().apply {
+                        put("band", w.band)
+                        put("enabled", w.enabled)
+                        put("channel", w.channel)
+                        put("standard", w.standard)
+                        put("maxClients", w.maxClients)
+                        put("possibleChannelsCount", w.possibleChannels.size)
+                    })
+                }
+            },
+            "devices" to org.json.JSONArray().apply {
+                state.devices.forEach { d ->
+                    put(org.json.JSONObject().apply {
+                        put("hostName", d.hostName)
+                        put("macAddress", d.macAddress)
+                        put("ipAddress", d.ipAddress)
+                        put("connectionType", d.connectionType.name)
+                        put("isGuestWifi", d.isGuestWifi)
+                        put("signalDbm", d.signalDbm)
+                        put("signalBars", d.signalBars)
+                        put("snrDb", d.snrDb)
+                        put("phyRateMbps", d.phyRateMbps)
+                    })
+                }
+            }
+        )
+        com.personal.netcontrol.data.storage.FixtureSanitizer.buildFixtureBundle(
+            modelName = ov?.modelName.orEmpty(),
+            firmwareVersion = ov?.firmwareVersion.orEmpty(),
+            sections = sections,
+            rawLogs = state.diagnosticLogs,
+            includeSanitizedLogs = includeSanitizedLogs
+        )
+    }
+
+    LaunchedEffect(copiedFeedback) {
+        if (copiedFeedback) {
+            kotlinx.coroutines.delay(1_600)
+            copiedFeedback = false
+        }
+    }
+
+    val previewLines = remember(fixtureJson) { fixtureJson.lines() }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            ScreenTopBar(
+                title = "عيّنة تشخيص منقّحة",
+                onBack = onBack
+            )
+        }
+
+        item {
+            GlassCard(cornerRadius = 20.dp, contentPadding = 14.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "معاينة إلزامية قبل النسخ أو المشاركة",
+                        color = nc.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        "تُحذف كلمات المرور وSSID وBSSID وDNS وPPPoE وTR-069/ACS والأرقام التسلسلية وأي IP عام. تُستبدل عناوين MAC بتسلسل وهمي (AA:BB:CC:00:00:xx) داخل الذاكرة فقط بدون أي Hashing أو رفع تلقائي.",
+                        color = nc.textSecondary,
+                        fontSize = 11.5.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("تضمين أسطر السجل النظيفة فقط", color = nc.textPrimary, fontSize = 12.sp)
+                        Switch(
+                            checked = includeSanitizedLogs,
+                            onCheckedChange = {
+                                includeSanitizedLogs = it
+                                reviewedConfirmed = false
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { reviewedConfirmed = !reviewedConfirmed },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = reviewedConfirmed,
+                            onCheckedChange = { reviewedConfirmed = it }
+                        )
+                        Text(
+                            "راجعت المعاينة وأؤكد خلوّها من أي بيانات شخصية",
+                            color = nc.textPrimary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("NetControl-fixture.json", fixtureJson))
+                                copiedFeedback = true
+                            },
+                            enabled = reviewedConfirmed,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = NcColors.ElectricBlue)
+                        ) {
+                            Icon(if (copiedFeedback) Icons.Rounded.Check else Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (copiedFeedback) "تم النسخ" else "نسخ JSON", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "NetControl sanitized fixture")
+                                    putExtra(Intent.EXTRA_TEXT, fixtureJson)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "مشاركة العيّنة المنقّحة"))
+                            },
+                            enabled = reviewedConfirmed,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Share, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("مشاركة", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        items(previewLines.size) { idx ->
+            CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
+                Text(
+                    text = previewLines[idx],
+                    color = nc.textPrimary,
+                    fontSize = 10.5.sp,
+                    lineHeight = 15.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
