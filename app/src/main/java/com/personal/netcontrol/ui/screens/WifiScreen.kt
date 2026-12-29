@@ -87,7 +87,7 @@ fun WifiScreen(
     var isHidden by remember(activeBand) { mutableStateOf(activeBand.isHidden) }
     var wps by remember(activeBand) { mutableStateOf(activeBand.wpsEnabled) }
     var bandEnabled by remember(activeBand) { mutableStateOf(activeBand.enabled) }
-    var selectedChannel by remember(activeBand) { mutableStateOf(normalizeChannelChoice(activeBand.channel)) }
+    var selectedChannel by remember(activeBand.band) { mutableStateOf(normalizeChannelChoice(activeBand.channel)) }
 
     var isScanningChannels by remember(bandIndex) { mutableStateOf(false) }
     var scanReport by remember(bandIndex) { mutableStateOf<ChannelScanReport?>(null) }
@@ -124,7 +124,7 @@ fun WifiScreen(
             scanReport = report
             isScanningChannels = false
             if (report.errorMessage != null) {
-                channelNote = report.errorMessage
+                channelNote = "فحص الهاتف (يحتاج GPS/الموقع): ${report.errorMessage}"
             } else {
                 selectedChannel = report.bestChannel.toString()
                 val wideHint = if (report.wideBandNeighborsCount > 0) " • ${report.wideBandNeighborsCount} شبكة عريضة" else ""
@@ -142,7 +142,7 @@ fun WifiScreen(
             runMobileChannelScan(pendingFallbackNote)
         } else {
             isScanningChannels = false
-            channelNote = "بدون صلاحية الموقع لن يستطيع أندرويد قراءة الشبكات القريبة لاختيار أفضل قناة."
+            channelNote = "فحص الهاتف يحتاج صلاحية الموقع/GPS لقراءة الشبكات القريبة (فحص الراوتر لا يحتاج موقع)."
         }
     }
 
@@ -178,7 +178,7 @@ fun WifiScreen(
             return
         }
         isScanningChannels = true
-        channelNote = "جارٍ فحص القنوات من داخل الراوتر (بحد أقصى 20 ثانية)..."
+        channelNote = "جارٍ فحص القنوات من داخل الراوتر (بدون حاجة للموقع/GPS — بحد أقصى 45 ثانية)..."
         val startedAt = System.currentTimeMillis()
         scanJob = scope.launch {
             when (val r = routerScanner(activeBand.band)) {
@@ -498,28 +498,56 @@ fun WifiScreen(
                     )
 
                     val currentNormalized = normalizeChannelChoice(activeBand.channel)
+                    val selectedChInt = selectedChannel.toIntOrNull()
+                    val isSelectedDfs = bandIndex == 1 && selectedChInt != null && selectedChInt in 52..144
+                    if (isSelectedDfs) {
+                        Text(
+                            text = "⚠ القناة $selectedChannel قناة رادار (DFS) — قد يتأخر اتصال بعض الأجهزة أو يُحجب فحص القنوات عليها. يُنصح بقناة غير DFS مثل 36 أو 40 أو 44 أو 48.",
+                            color = NcColors.WarningAmber,
+                            fontSize = 11.5.sp
+                        )
+                    }
+
+                    val bestSuggested = scanReport?.bestChannel?.toString()?.takeIf { it != currentNormalized }
+                    val targetToApply = if (selectedChannel != currentNormalized) selectedChannel else bestSuggested
+                    val isAlreadyActive = targetToApply == null
+                    val applyLabel = when {
+                        isAlreadyActive -> if (currentNormalized == "Auto") {
+                            "القناة التلقائية (Auto) مفعّلة حالياً"
+                        } else {
+                            "القناة $currentNormalized مفعّلة حالياً على الراوتر"
+                        }
+                        targetToApply == "Auto" -> "تطبيق القناة التلقائية (Auto) على الراوتر"
+                        bestSuggested != null && targetToApply == bestSuggested && selectedChannel == currentNormalized ->
+                            "تطبيق القناة المقترحة ($targetToApply) على الراوتر الآن"
+                        else -> "تطبيق القناة $targetToApply على الراوتر الآن"
+                    }
+
                     if (selectedChannel != currentNormalized || scanReport != null) {
+                        val accentColor = if (isAlreadyActive) nc.textSecondary else NcColors.SuccessGreen
                         OutlinedButton(
                             onClick = {
-                                channelNote = if (selectedChannel == "Auto") {
+                                val ch = targetToApply ?: return@OutlinedButton
+                                selectedChannel = ch
+                                channelNote = if (ch == "Auto") {
                                     "جارٍ تفعيل القناة التلقائية على الراوتر..."
                                 } else {
-                                    "جارٍ تطبيق القناة $selectedChannel على الراوتر..."
+                                    "جارٍ تطبيق القناة $ch على الراوتر..."
                                 }
-                                onSave(activeBand.copy(channel = selectedChannel))
+                                onSave(activeBand.copy(channel = ch))
                             },
-                            enabled = !state.isBusy,
+                            enabled = !state.isBusy && !isAlreadyActive,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(46.dp),
                             shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, NcColors.SuccessGreen.copy(alpha = 0.65f))
+                            border = BorderStroke(1.dp, accentColor.copy(alpha = if (isAlreadyActive) 0.35f else 0.65f))
                         ) {
-                            Icon(Icons.Rounded.CheckCircle, null, tint = NcColors.SuccessGreen, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.CheckCircle, null, tint = accentColor, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = if (selectedChannel == "Auto") "تطبيق القناة التلقائية (Auto) على الراوتر" else "تطبيق القناة $selectedChannel على الراوتر الآن",
-                                color = NcColors.SuccessGreen,
+                                text = applyLabel,
+                                color = accentColor,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.5.sp
                             )
