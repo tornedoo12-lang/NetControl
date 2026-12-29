@@ -1,13 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Deny cleartext HTTP by default in release builds; local LAN router fallback is scoped to debug or explicit domain config -->
-    <base-config cleartextTrafficPermitted="false">
+    <!-- Android network-security-config cannot express private IP CIDR ranges (192.168.0.0/16, 10.0.0.0/8, fe80::/10).
+         Allowing platform-level cleartext ensures release builds can reach local LAN routers;
+         public HTTP is strictly blocked in code by LocalNetworkClient (allowCleartext && isPrivateTarget) and WebViewClient. -->
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">localhost</domain>
-        <domain includeSubdomains="false">127.0.0.1</domain>
-    </domain-config>
 </network-security-config>

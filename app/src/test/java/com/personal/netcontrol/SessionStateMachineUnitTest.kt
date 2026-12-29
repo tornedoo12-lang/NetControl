@@ -82,4 +82,35 @@ class SessionStateMachineUnitTest {
         )
         assertNull(SessionVaultLogic.load("r2|host", prefs::get, ::fakeDecrypt))
     }
+
+    @Test
+    fun realAesGcmEncryptDecryptRoundTripWorksWithSessionVault() {
+        val keyBytes = ByteArray(32) { (it * 7 + 3).toByte() }
+        val secretKey = javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
+        val iv = ByteArray(12) { (it + 1).toByte() }
+        val enc = { plain: String ->
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, secretKey, javax.crypto.spec.GCMParameterSpec(128, iv))
+            val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            java.util.Base64.getEncoder().encodeToString(iv + ct)
+        }
+        val dec = { b64: String ->
+            runCatching {
+                val raw = java.util.Base64.getDecoder().decode(b64)
+                val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(javax.crypto.Cipher.DECRYPT_MODE, secretKey, javax.crypto.spec.GCMParameterSpec(128, raw.copyOfRange(0, 12)))
+                String(cipher.doFinal(raw.copyOfRange(12, raw.size)), Charsets.UTF_8)
+            }.getOrNull()
+        }
+        val prefs = mutableMapOf<String, String>()
+        val key = "r-aes|192.168.1.1"
+        assertTrue(SessionVaultLogic.save(key, "real-sk-999", "YWVzMjU2", "SID=abc", enc) { k, v -> prefs[k] = v })
+        val loaded = SessionVaultLogic.load(key, prefs::get, dec)
+        assertNotNull(loaded)
+        assertEquals("real-sk-999", loaded!!.sessionKey)
+        assertEquals("YWVzMjU2", loaded.aesKeyB64)
+        assertEquals("SID=abc", loaded.cookieHeader)
+        SessionVaultLogic.clear(key) { prefs.remove(it) }
+        assertNull(SessionVaultLogic.load(key, prefs::get, dec))
+    }
 }

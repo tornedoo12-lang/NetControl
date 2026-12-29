@@ -1546,8 +1546,9 @@ class ZyxelVmg3625Driver(
             ?: defaultChannels
 
         val currentChannelNum = matched?.optInt("channel", -1) ?: -1
-        if (want5G && currentChannelNum in 52..140) {
-            log("RouterScan: current 5GHz ch=$currentChannelNum is DFS (52-140) — official Zyxel manual notes Channel Status scan is blocked on DFS channels")
+        val isCurrentDfs = want5G && currentChannelNum in 52..144
+        if (isCurrentDfs) {
+            log("RouterScan: current 5GHz ch=$currentChannelNum is DFS (52-144) — official Zyxel manual notes Channel Status scan is blocked on DFS channels")
         }
 
         // Short-circuit if this account/firmware already refused WlChScan with HTTP 401
@@ -1631,12 +1632,12 @@ class ZyxelVmg3625Driver(
             log("WlGetScanTime radio=$bandIdx: ${redactSecrets(scanTimeRaw.replace(Regex("\\s+"), " ")).take(180)}")
         }
 
-        // 2) Single trigger + single dump within a strict 20s budget (prevents repeated Wi-Fi disconnects)
-        val scanBudgetMs = 20_000L
+        // 2) Single trigger + polled dump within a 45s budget (router radio scan often exceeds 3-20s)
+        val scanBudgetMs = 45_000L
         val budgetStart = System.currentTimeMillis()
         val scanResult = kotlinx.coroutines.withTimeoutOrNull(scanBudgetMs) {
             val triggerPath = "/cgi-bin/Wireless?action=WlChScan&radioIdx=$bandIdx"
-            val trigRaw = fetchWirelessJson(triggerPath, timeoutSec = 15)
+            val trigRaw = fetchWirelessJson(triggerPath, timeoutSec = 20)
             if (chScanUnauthorized) return@withTimeoutOrNull null
             log("WlChScan trigger [$triggerPath]: ${redactSecrets(trigRaw.orEmpty().replace(Regex("\\s+"), " ")).take(200)}")
 
@@ -1646,7 +1647,7 @@ class ZyxelVmg3625Driver(
                 triggerPath
             }
             val triggerBody = if (activePath == triggerPath) trigRaw else {
-                fetchWirelessJson(activePath, timeoutSec = 10).also {
+                fetchWirelessJson(activePath, timeoutSec = 15).also {
                     log("WlChScan trigger retry [$activePath]: ${redactSecrets(it.orEmpty().replace(Regex("\\s+"), " ")).take(160)}")
                 }
             }
@@ -1663,21 +1664,27 @@ class ZyxelVmg3625Driver(
                 )
             } ?: run {
                 val dumpPath = "$activePath&dump=1"
-                val dumpRaw = fetchWirelessJson(dumpPath, timeoutSec = 15)
-                if (chScanUnauthorized) return@run null
-                log("WlChScan dump [$dumpPath] len=${dumpRaw?.length ?: 0}: ${redactSecrets(dumpRaw.orEmpty().replace(Regex("\\s+"), " ")).take(240)}")
-                dumpRaw?.let { raw ->
-                    extractScanArray(raw)?.let { arr ->
-                        parseRouterChannelScan(
-                            arr = arr,
-                            is5GHz = want5G,
-                            allowedChannels = allowedChannels,
-                            ownSsid = ownSsid,
-                            ownBssid = ownBssid,
-                            sourceTag = if (scanTimeStr.isNotBlank()) "Channel Status • $scanTimeStr" else "Channel Status"
-                        )
+                var parsed: ChannelScanReport? = null
+                for (attempt in 1..3) {
+                    if (attempt > 1) kotlinx.coroutines.delay(3_000L)
+                    val dumpRaw = fetchWirelessJson(dumpPath, timeoutSec = 15)
+                    if (chScanUnauthorized) return@run null
+                    log("WlChScan dump#$attempt [$dumpPath] len=${dumpRaw?.length ?: 0}: ${redactSecrets(dumpRaw.orEmpty().replace(Regex("\\s+"), " ")).take(240)}")
+                    parsed = dumpRaw?.let { raw ->
+                        extractScanArray(raw)?.let { arr ->
+                            parseRouterChannelScan(
+                                arr = arr,
+                                is5GHz = want5G,
+                                allowedChannels = allowedChannels,
+                                ownSsid = ownSsid,
+                                ownBssid = ownBssid,
+                                sourceTag = if (scanTimeStr.isNotBlank()) "Channel Status • $scanTimeStr" else "Channel Status"
+                            )
+                        }
                     }
+                    if (parsed != null) break
                 }
+                parsed
             }
         }
         if (chScanUnauthorized) {
@@ -1691,6 +1698,11 @@ class ZyxelVmg3625Driver(
         }
         val spentSec = ((System.currentTimeMillis() - budgetStart) / 1000).coerceAtLeast(1)
         log("RouterScan: WlChScan budget exceeded or unreadable after ${spentSec}s")
+        if (isCurrentDfs) {
+            return@withContext DriverResult.Error(
+                "القناة الحالية على 5GHz ($currentChannelNum) هي قناة رادار (DFS). حسب دليل Zyxel، فحص القنوات من الراوتر يكون محجوباً عليها. غيّر القناة إلى قناة غير DFS مثل (36 أو 40 أو 44 أو 48 أو 149-161) أو استخدم فحص الموبايل بدلاً منه."
+            )
+        }
 
         // Cached working OID endpoint for this router (avoids probing 42 OIDs every time)
         val knownEndpoint = store?.loadChannelScanEndpoint(profile.id)
