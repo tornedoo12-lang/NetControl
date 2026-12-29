@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.personal.netcontrol.data.model.ConnectedDevice
 import com.personal.netcontrol.data.model.DeviceConnectionType
+import kotlinx.coroutines.launch
 import com.personal.netcontrol.ui.components.*
 import com.personal.netcontrol.ui.theme.LocalNcColors
 import com.personal.netcontrol.ui.theme.NcColors
@@ -41,6 +42,8 @@ fun DevicesScreen(
 ) {
     val nc = LocalNcColors.current
     val clipboard = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     var tabIndex by remember { mutableIntStateOf(0) }
     var renameTarget by remember { mutableStateOf<ConnectedDevice?>(null) }
     var blockConfirm by remember { mutableStateOf<ConnectedDevice?>(null) }
@@ -290,6 +293,32 @@ fun DevicesScreen(
                             Text(if (isAlertOn) "إيقاف التنبيه" else "تنبيه", fontSize = 11.sp)
                         }
                     }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val res = com.personal.netcontrol.tools.WakeOnLan.sendMagicPacket(d.macAddress)
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    val msg = if (res.isSuccess) {
+                                        "تم إرسال حزمة Wake-on-LAN إلى ${d.macAddress.uppercase()}"
+                                    } else {
+                                        "تعذر إرسال Wake-on-LAN: ${res.exceptionOrNull()?.message ?: "خطأ غير معروف"}"
+                                    }
+                                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.PowerSettingsNew, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("تشغيل الجهاز (Wake-on-LAN)", fontSize = 11.sp)
+                    }
+                    Text(
+                        "يعمل مع الأجهزة السلكية (Ethernet/LAN) الداعمة لـ WoL على نفس الشبكة المحلية.",
+                        color = nc.textSecondary,
+                        fontSize = 10.sp
+                    )
                 }
             },
             confirmButton = {
