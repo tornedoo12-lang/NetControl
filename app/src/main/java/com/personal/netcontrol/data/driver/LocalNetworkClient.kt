@@ -103,15 +103,22 @@ object LocalNetworkClient {
             )
             .build()
 
+        val isPrivateTarget = isPrivateLanHost(hostOnly)
+        val specs = if (isPrivateTarget) {
+            listOf(pqcPreferredTls, ConnectionSpec.MODERN_TLS, ConnectionSpec.CLEARTEXT)
+        } else {
+            listOf(pqcPreferredTls, ConnectionSpec.MODERN_TLS)
+        }
+
         val builder = OkHttpClient.Builder()
             .cookieJar(jar)
-            .connectionSpecs(listOf(pqcPreferredTls, ConnectionSpec.MODERN_TLS, ConnectionSpec.CLEARTEXT))
+            .connectionSpecs(specs)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(14, TimeUnit.SECONDS)
             .writeTimeout(14, TimeUnit.SECONDS)
             .followRedirects(true)
 
-        val trustThisHost = isPrivateLanHost(hostOnly) || allowSelfSigned
+        val trustThisHost = isPrivateTarget || allowSelfSigned
         if (trustThisHost) {
             val trustSelfSignedForConfiguredHost = object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}

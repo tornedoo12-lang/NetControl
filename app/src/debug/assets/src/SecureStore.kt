@@ -555,4 +555,15 @@ class SecureStore(context: Context) {
     fun clearZyxelSession(routerId: String) {
         prefs.edit().remove("session_enc_$routerId").apply()
     }
+
+    fun clearSessionsForRouter(routerId: String) {
+        if (routerId.isBlank()) return
+        val editor = prefs.edit()
+        val exact = "session_enc_$routerId"
+        val scopedPrefix = "session_enc_${routerId}|"
+        prefs.all.keys.filter { it == exact || it.startsWith(scopedPrefix) }.forEach { k ->
+            editor.remove(k)
+        }
+        editor.apply()
+    }
 }

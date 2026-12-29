@@ -69,4 +69,19 @@ class CoreLogicUnitTest {
         assertEquals("ZCFG_SUCCESS", sample.getString("result"))
         assertEquals("VMG3625-T50B", sample.getString("ModelName"))
     }
+
+    @Test
+    fun publicHostRejectsCleartextInLocalNetworkClient() {
+        val publicClient = com.personal.netcontrol.data.driver.LocalNetworkClient.buildLanClient("example.com")
+        assertTrue(
+            "Public host must not allow CLEARTEXT",
+            publicClient.connectionSpecs.all { it.isTls }
+        )
+
+        val lanClient = com.personal.netcontrol.data.driver.LocalNetworkClient.buildLanClient("192.168.1.1")
+        assertTrue(
+            "Private LAN host should allow CLEARTEXT fallback",
+            lanClient.connectionSpecs.any { !it.isTls }
+        )
+    }
 }

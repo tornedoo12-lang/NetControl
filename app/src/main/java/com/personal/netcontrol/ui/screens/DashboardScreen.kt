@@ -92,14 +92,15 @@ fun DashboardScreen(
                             )
                             Icon(Icons.Rounded.KeyboardArrowDown, null, tint = nc.textSecondary)
                         }
+                        val isRemoteConnected = state.connectedModeIsRemote ?: (router?.isUsingRemote() == true)
                         Text(
                             text = when {
                                 router?.modelType == RouterModelType.DEMO -> "نت كنترول • وضع التجربة"
                                 router?.modelType?.isFullZyxelApi == false -> if (router.modelType.isGpon) "نت كنترول • GPON (متصفح ذكي)" else "نت كنترول • وضع المتصفح الذكي"
-                                router?.isUsingRemote() == true -> "نت كنترول • متصل عن بُعد"
+                                isRemoteConnected -> "نت كنترول • متصل عن بُعد"
                                 else -> "نت كنترول • متصل محلياً"
                             },
-                            color = if (router?.isUsingRemote() == true) NcColors.CyanGlow else nc.textSecondary,
+                            color = if (isRemoteConnected) NcColors.CyanGlow else nc.textSecondary,
                             fontSize = 12.sp
                         )
                     }

@@ -91,7 +91,8 @@ data class AppUiState(
     val cgnatResult: CgnatCheckResult? = null,
     val isCheckingCgnat: Boolean = false,
     val lastCrashReport: String? = null,
-    val newlyDetectedDevices: List<ConnectedDevice> = emptyList()
+    val newlyDetectedDevices: List<ConnectedDevice> = emptyList(),
+    val connectedModeIsRemote: Boolean? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -248,11 +249,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteRouter(id: String) {
         val next = _uiState.value.routers.filterNot { it.id == id }
         store.saveRouters(next)
+        store.clearSessionsForRouter(id)
         _uiState.update {
             it.copy(
                 routers = next,
                 activeRouter = if (it.activeRouter?.id == id) null else it.activeRouter,
                 isConnected = if (it.activeRouter?.id == id) false else it.isConnected,
+                connectedModeIsRemote = if (it.activeRouter?.id == id) null else it.connectedModeIsRemote,
                 feedbackMessage = "تم حذف الراوتر"
             )
         }
@@ -286,7 +289,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun connectToRouter(profile: RouterProfile, onSuccess: () -> Unit) {
-        if (_uiState.value.isConnecting) return
+        if (_uiState.value.isConnecting) {
+            _uiState.update { it.copy(feedbackMessage = "جاري الاتصال بالفعل، انتظر لحظة...") }
+            return
+        }
         val full = (store.routerWithPassword(profile.id) ?: profile).copy(preferRemote = profile.preferRemote)
         if (full.modelType.isFullZyxelApi && full.password.isBlank()) {
             _uiState.update { it.copy(errorMessage = "يرجى تعديل الراوتر وإدخال كلمة مرور الدخول أولاً (أو جرّب وضع التجربة).") }
@@ -297,6 +303,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isConnecting = true,
                     activeRouter = profile.copy(password = ""),
+                    connectedModeIsRemote = full.isUsingRemote(),
                     connectionStage = "جاري الاتصال بالراوتر...",
                     errorMessage = null
                 )

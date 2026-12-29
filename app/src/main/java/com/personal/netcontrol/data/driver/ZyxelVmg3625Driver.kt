@@ -42,7 +42,7 @@ class ZyxelVmg3625Driver(
 
     private val effectiveHost: String = profile.activeHost()
     private val sessionStorageKey: String = "${profile.id}|$effectiveHost"
-    private val isRemoteTarget: Boolean = !LocalNetworkClient.isPrivateLanHost(effectiveHost)
+    private val isRemoteTarget: Boolean = profile.isUsingRemote()
     @Volatile
     private var savedCookieHeader: String = store?.loadZyxelSession(sessionStorageKey)?.cookieHeader.orEmpty()
     private val client = LocalNetworkClient.buildLanClient(
@@ -3355,7 +3355,7 @@ class ZyxelVmg3625Driver(
             runCatching { rawRequest("GET", "/cgi-bin/UserLogout", verboseLog = false) }
             log("Logged out from router ($effectiveHost)")
         }
-        store?.clearZyxelSession(profile.id)
+        store?.clearZyxelSession(sessionStorageKey)
         oidCache.clear()
         sessionKey = null
         aesKey = null
