@@ -261,14 +261,23 @@ class ZyxelVmg3625Driver(
         payload: JSONObject? = null,
         useSession: Boolean = true,
         encryptPayload: Boolean = true,
-        verboseLog: Boolean = true
+        verboseLog: Boolean = true,
+        readTimeoutSec: Long? = null
     ): DriverResult<JSONObject> = withContext(Dispatchers.IO) {
         requestMutex.withLock {
             val upperMethod = method.uppercase()
             val maxAttempts = if (upperMethod == "GET") 2 else 1
             var lastError: Throwable? = null
+            val callClient = if (readTimeoutSec != null && readTimeoutSec > 0L) {
+                client.newBuilder()
+                    .readTimeout(readTimeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+            } else {
+                client
+            }
 
             for (attempt in 1..maxAttempts) {
+                var retryHttpCode: Int? = null
                 try {
                     val targetUrl = if (useSession) urlWithSession(path) else "$baseUrl$path"
                     val builder = Request.Builder()
@@ -299,7 +308,7 @@ class ZyxelVmg3625Driver(
                         else -> builder.get()
                     }
 
-                    client.newCall(builder.build()).execute().use { resp ->
+                    callClient.newCall(builder.build()).execute().use { resp ->
                         val raw = resp.body?.string().orEmpty()
                         val decrypted = decryptIfNeeded(raw)
                         if (resp.isSuccessful) {
@@ -310,6 +319,11 @@ class ZyxelVmg3625Driver(
                             log("$upperMethod $path -> HTTP ${resp.code} (enc=$wasEncrypted) ${redactSecrets(decrypted.toString()).take(220)}")
                         }
                         if (!resp.isSuccessful) {
+                            val isRetryableGateway = upperMethod == "GET" && resp.code in setOf(502, 503, 504)
+                            if (isRetryableGateway && attempt < maxAttempts) {
+                                retryHttpCode = resp.code
+                                return@use
+                            }
                             val readable = redactSecrets(
                                 if (decrypted.length() > 0) decrypted.toString() else raw
                             ).take(220)
@@ -341,6 +355,11 @@ class ZyxelVmg3625Driver(
                             return@withLock DriverResult.Error("رفض الراوتر التعديل: $detail", readable)
                         }
                         return@withLock DriverResult.Success(decrypted)
+                    }
+                    if (retryHttpCode != null) {
+                        log("$upperMethod $path -> HTTP $retryHttpCode, retrying once after 600ms (same session, no relogin)...")
+                        kotlinx.coroutines.delay(600L)
+                        continue
                     }
                 } catch (e: Throwable) {
                     lastError = e
@@ -485,7 +504,7 @@ class ZyxelVmg3625Driver(
                 aesKey = Base64.decode(persisted.aesKeyB64, Base64.NO_WRAP)
                 sessionKey = persisted.sessionKey
                 useAesEncryption = true
-                rawRequest("GET", "/cgi-bin/DAL?oid=status", verboseLog = false)
+                rawRequest("GET", "/cgi-bin/DAL?oid=status", verboseLog = false, readTimeoutSec = 45L)
             }.getOrElse { e ->
                 log("Session restore error: ${e.message}")
                 DriverResult.Error("تعذر الاتصال بـ ${profile.host}", e.message.orEmpty())
