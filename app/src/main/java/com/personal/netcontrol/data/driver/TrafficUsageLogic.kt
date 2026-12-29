@@ -99,19 +99,30 @@ object TrafficUsageLogic {
 
     /**
      * Computes non-negative usage delta between previous and current router counters.
-     * Distinguishes likely 32-bit counter rollover (prev in [2GiB, 4GiB) -> small curr)
-     * from a router reboot reset.
+     * If router uptime decreased ([currUptimeSec] < [prevUptimeSec]), unconditionally
+     * treats the drop as a router reboot (even if previous counter was >= 2 GiB).
+     * Otherwise distinguishes likely 32-bit counter rollover from reboot reset.
      */
-    fun computeDelta(prevRx: Long, prevTx: Long, currRx: Long, currTx: Long): TrafficDelta {
+    fun computeDelta(
+        prevRx: Long,
+        prevTx: Long,
+        currRx: Long,
+        currTx: Long,
+        prevUptimeSec: Long? = null,
+        currUptimeSec: Long? = null
+    ): TrafficDelta {
         val safePrevRx = prevRx.coerceAtLeast(0L)
         val safePrevTx = prevTx.coerceAtLeast(0L)
         val safeCurrRx = currRx.coerceAtLeast(0L)
         val safeCurrTx = currTx.coerceAtLeast(0L)
 
-        val rxWrap = isLikelyUint32Wrap(safePrevRx, safeCurrRx)
-        val txWrap = isLikelyUint32Wrap(safePrevTx, safeCurrTx)
-        val rxReboot = !rxWrap && safeCurrRx < safePrevRx
-        val txReboot = !txWrap && safeCurrTx < safePrevTx
+        val uptimeDropped = prevUptimeSec != null && currUptimeSec != null &&
+            prevUptimeSec > 0L && currUptimeSec >= 0L && currUptimeSec < prevUptimeSec
+
+        val rxWrap = !uptimeDropped && isLikelyUint32Wrap(safePrevRx, safeCurrRx)
+        val txWrap = !uptimeDropped && isLikelyUint32Wrap(safePrevTx, safeCurrTx)
+        val rxReboot = (uptimeDropped && safeCurrRx < safePrevRx) || (!rxWrap && safeCurrRx < safePrevRx)
+        val txReboot = (uptimeDropped && safeCurrTx < safePrevTx) || (!txWrap && safeCurrTx < safePrevTx)
 
         val dRx = when {
             rxWrap -> (UINT32_MAX_PLUS_ONE - safePrevRx) + safeCurrRx
@@ -127,7 +138,7 @@ object TrafficUsageLogic {
         return TrafficDelta(
             deltaRx = dRx,
             deltaTx = dTx,
-            rebootDetected = rxReboot || txReboot,
+            rebootDetected = uptimeDropped || rxReboot || txReboot,
             wrapDetected = rxWrap || txWrap
         )
     }

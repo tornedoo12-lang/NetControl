@@ -74,6 +74,20 @@ class TrafficAndWolUnitTest {
         assertFalse(rebooted.wrapDetected)
         assertEquals(1200L, rebooted.deltaRx)
         assertEquals(400L, rebooted.deltaTx)
+
+        // Uptime dropped MUST be treated as reboot even if prev counter was >= 2 GiB
+        val uptimeReboot = TrafficUsageLogic.computeDelta(
+            prevRx = prevNearMax,
+            prevTx = 5000L,
+            currRx = 1024L,
+            currTx = 200L,
+            prevUptimeSec = 86_400L,
+            currUptimeSec = 120L
+        )
+        assertTrue(uptimeReboot.rebootDetected)
+        assertFalse(uptimeReboot.wrapDetected)
+        assertEquals(1024L, uptimeReboot.deltaRx)
+        assertEquals(200L, uptimeReboot.deltaTx)
     }
 
     @Test

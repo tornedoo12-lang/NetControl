@@ -1614,41 +1614,55 @@ class ZyxelVmg3625Driver(
             }.getOrNull()
         }
 
-        // 1) Read last scan time (optional metadata shown in UI)
-        val scanTimeRaw = fetchWirelessJson("/cgi-bin/Wireless?action=WlGetScanTime&radioIdx=$bandIdx", timeoutSec = 10)
-        if (chScanUnauthorized) {
-            return@withContext DriverResult.Error(
-                "فحص القنوات من داخل الراوتر غير متاح لهذا الحساب أو الفيرموير (HTTP 401). يمكنك استخدام فحص الموبايل بدلاً منه."
-            )
-        }
-        val scanTimeStr = scanTimeRaw?.let { txt ->
-            runCatching {
-                val jo = JSONObject(txt.trim())
-                val o = jo.optJSONArray("Object")?.optJSONObject(0) ?: jo
-                readString(o, "chScanTime", "ChScanTime", "time", "LastScanTime", "scanTime")
-            }.getOrNull()
-        }.orEmpty()
-        if (!scanTimeRaw.isNullOrBlank()) {
-            log("WlGetScanTime radio=$bandIdx: ${redactSecrets(scanTimeRaw.replace(Regex("\\s+"), " ")).take(180)}")
+        // 1) Read last scan time (1-based radioIdx preferred on V550: 1=2.4GHz, 2=5GHz, with 0 as fallback)
+        val radioCandidates = if (want5G) listOf(2, 1, 0) else listOf(1, 0, 2)
+        var resolvedRadioIdx = radioCandidates.first()
+        var scanTimeStr = ""
+        for (rc in radioCandidates) {
+            val scanTimeRaw = fetchWirelessJson("/cgi-bin/Wireless?action=WlGetScanTime&radioIdx=$rc", timeoutSec = 10)
+            if (chScanUnauthorized) {
+                return@withContext DriverResult.Error(
+                    "فحص القنوات من داخل الراوتر غير متاح لهذا الحساب أو الفيرموير (HTTP 401). يمكنك استخدام فحص الموبايل بدلاً منه."
+                )
+            }
+            if (!scanTimeRaw.isNullOrBlank()) {
+                log("WlGetScanTime radio=$rc: ${redactSecrets(scanTimeRaw.replace(Regex("\\s+"), " ")).take(180)}")
+                if (!scanTimeRaw.contains("ZCFG_INVALID_ARGUMENTS", true)) {
+                    resolvedRadioIdx = rc
+                    scanTimeStr = runCatching {
+                        val jo = JSONObject(scanTimeRaw.trim())
+                        val o = jo.optJSONArray("Object")?.optJSONObject(0) ?: jo
+                        readString(o, "chScanTime", "ChScanTime", "time", "LastScanTime", "scanTime")
+                    }.getOrNull().orEmpty()
+                    break
+                }
+            }
         }
 
-        // 2) Single trigger + polled dump within a 45s budget (router radio scan often exceeds 3-20s)
+        // 2) Single trigger (using 1-based radioIdx order) + polled dump within a 45s budget
         val scanBudgetMs = 45_000L
         val budgetStart = System.currentTimeMillis()
         val scanResult = kotlinx.coroutines.withTimeoutOrNull(scanBudgetMs) {
-            val triggerPath = "/cgi-bin/Wireless?action=WlChScan&radioIdx=$bandIdx"
-            val trigRaw = fetchWirelessJson(triggerPath, timeoutSec = 20)
-            if (chScanUnauthorized) return@withTimeoutOrNull null
-            log("WlChScan trigger [$triggerPath]: ${redactSecrets(trigRaw.orEmpty().replace(Regex("\\s+"), " ")).take(200)}")
-
-            val activePath = if (trigRaw != null && trigRaw.contains("ZCFG_INVALID_ARGUMENTS", true)) {
-                "/cgi-bin/Wireless?action=WlChScan&index=$targetIndex"
-            } else {
-                triggerPath
+            var activePath = "/cgi-bin/Wireless?action=WlChScan&radioIdx=$resolvedRadioIdx"
+            var triggerBody: String? = null
+            val tryOrder = (listOf(resolvedRadioIdx) + radioCandidates).distinct()
+            for (rc in tryOrder) {
+                val candPath = "/cgi-bin/Wireless?action=WlChScan&radioIdx=$rc"
+                val resp = fetchWirelessJson(candPath, timeoutSec = 20)
+                if (chScanUnauthorized) return@withTimeoutOrNull null
+                log("WlChScan trigger [$candPath]: ${redactSecrets(resp.orEmpty().replace(Regex("\\s+"), " ")).take(200)}")
+                if (resp != null && !resp.contains("ZCFG_INVALID_ARGUMENTS", true)) {
+                    resolvedRadioIdx = rc
+                    activePath = candPath
+                    triggerBody = resp
+                    break
+                }
             }
-            val triggerBody = if (activePath == triggerPath) trigRaw else {
-                fetchWirelessJson(activePath, timeoutSec = 15).also {
-                    log("WlChScan trigger retry [$activePath]: ${redactSecrets(it.orEmpty().replace(Regex("\\s+"), " ")).take(160)}")
+            if (triggerBody == null) {
+                val idxPath = "/cgi-bin/Wireless?action=WlChScan&index=$targetIndex"
+                activePath = idxPath
+                triggerBody = fetchWirelessJson(idxPath, timeoutSec = 15).also {
+                    log("WlChScan trigger retry [$idxPath]: ${redactSecrets(it.orEmpty().replace(Regex("\\s+"), " ")).take(160)}")
                 }
             }
             if (chScanUnauthorized) return@withTimeoutOrNull null
@@ -1660,7 +1674,7 @@ class ZyxelVmg3625Driver(
                     allowedChannels = allowedChannels,
                     ownSsid = ownSsid,
                     ownBssid = ownBssid,
-                    sourceTag = if (scanTimeStr.isNotBlank()) "WlChScan • $scanTimeStr" else "WlChScan"
+                    sourceTag = if (scanTimeStr.isNotBlank()) "WlChScan (r=$resolvedRadioIdx) • $scanTimeStr" else "WlChScan (r=$resolvedRadioIdx)"
                 )
             } ?: run {
                 val dumpPath = "$activePath&dump=1"
@@ -3337,15 +3351,8 @@ class ZyxelVmg3625Driver(
         for (ep in endpoints) {
             val res = rawRequest("GET", ep, verboseLog = false)
             if (res is DriverResult.Success) {
-                val arr = extractArray(res.data)
-                val lines = mutableListOf<String>()
-                for (i in 0 until arr.length()) {
-                    val item = arr.opt(i) ?: continue
-                    val str = formatRouterLogEntry(item)
-                    if (str.isNotBlank() && str != "{}" && !str.contains("ZCFG_INVALID_OBJECT")) {
-                        lines.add(redactSecrets(str).take(280))
-                    }
-                }
+                val lines = RouterLogParser.parseLogs(res.data)
+                    .map { redactSecrets(it).take(280) }
                 if (lines.isNotEmpty()) {
                     log("Router logs loaded from $ep (${lines.size} lines)")
                     return DriverResult.Success(lines.takeLast(160).reversed())
@@ -3355,7 +3362,14 @@ class ZyxelVmg3625Driver(
             val rawText = fetchCgiRawText(ep)
             if (!rawText.isNullOrBlank() && !rawText.contains("ZCFG_INVALID_OBJECT") && !rawText.trimStart().startsWith("<!DOCTYPE", true)) {
                 val trimmed = rawText.trim()
-                if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+                if (trimmed.startsWith("{")) {
+                    val parsedJson = runCatching { RouterLogParser.parseLogs(JSONObject(trimmed)) }.getOrDefault(emptyList())
+                        .map { redactSecrets(it).take(280) }
+                    if (parsedJson.isNotEmpty()) {
+                        log("Router JSON logs loaded from $ep (${parsedJson.size} lines)")
+                        return DriverResult.Success(parsedJson.takeLast(160).reversed())
+                    }
+                } else if (!trimmed.startsWith("[")) {
                     val textLines = trimmed.lineSequence()
                         .map { it.trim() }
                         .filter { it.isNotBlank() }
@@ -3370,15 +3384,7 @@ class ZyxelVmg3625Driver(
         }
 
         val data = fetchOid("sys_log") ?: fetchOid("logset") ?: return DriverResult.Success(emptyList())
-        val arr = extractArray(data)
-        val out = mutableListOf<String>()
-        for (i in 0 until arr.length()) {
-            val item = arr.opt(i) ?: continue
-            val str = formatRouterLogEntry(item)
-            if (str.isNotBlank() && str != "{}") {
-                out.add(redactSecrets(str).take(240))
-            }
-        }
+        val out = RouterLogParser.parseLogs(data).map { redactSecrets(it).take(240) }
         return DriverResult.Success(out)
     }
 
