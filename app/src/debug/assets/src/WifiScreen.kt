@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.Job
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,6 +92,14 @@ fun WifiScreen(
     var isScanningChannels by remember(bandIndex) { mutableStateOf(false) }
     var scanReport by remember(bandIndex) { mutableStateOf<ChannelScanReport?>(null) }
     var channelNote by remember(bandIndex) { mutableStateOf<String?>(null) }
+    var scanJob by remember { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            scanJob?.cancel()
+            isScanningChannels = false
+        }
+    }
 
     LaunchedEffect(state.feedbackMessage, state.errorMessage) {
         val err = state.errorMessage
@@ -104,7 +113,7 @@ fun WifiScreen(
 
     fun runMobileChannelScan(fallbackNote: String = "") {
         isScanningChannels = true
-        scope.launch {
+        scanJob = scope.launch {
             val report = NetworkTools.scanBestWifiChannel(
                 context = context,
                 is5GHz = is5GHz,
@@ -169,15 +178,17 @@ fun WifiScreen(
             return
         }
         isScanningChannels = true
-        channelNote = "جارٍ فحص القنوات من داخل الراوتر أولاً (قد يستغرق ~15 ثانية)..."
-        scope.launch {
+        channelNote = "جارٍ فحص القنوات من داخل الراوتر (بحد أقصى 20 ثانية)..."
+        val startedAt = System.currentTimeMillis()
+        scanJob = scope.launch {
             when (val r = routerScanner(activeBand.band)) {
                 is DriverResult.Success -> {
+                    val secs = ((System.currentTimeMillis() - startedAt) / 1000.0)
                     scanReport = r.data
                     isScanningChannels = false
                     selectedChannel = r.data.bestChannel.toString()
                     val wideHint = if (r.data.wideBandNeighborsCount > 0) " • ${r.data.wideBandNeighborsCount} شبكة عريضة" else ""
-                    channelNote = "✓ أفضل قناة من الراوتر: ${r.data.bestChannel} (تم فحص ${r.data.totalNetworksScanned} شبكة$wideHint)"
+                    channelNote = "✓ أفضل قناة من الراوتر: ${r.data.bestChannel} (تم فحص ${r.data.totalNetworksScanned} شبكة$wideHint) في ${"%.1f".format(secs)} ثانية"
                 }
                 is DriverResult.Error -> {
                     if (isRemoteMode) {

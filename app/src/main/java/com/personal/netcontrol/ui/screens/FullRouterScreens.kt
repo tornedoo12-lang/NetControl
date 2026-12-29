@@ -712,6 +712,8 @@ fun SystemServicesScreen(
     var tz by remember(t) { mutableStateOf(t.timezone) }
     var httpsWanEnabled by remember(svc) { mutableStateOf(svc.httpsWan) }
     var httpsPortText by remember(svc) { mutableStateOf((if (svc.httpsPort == 443 && !svc.httpsWan) 8443 else svc.httpsPort).toString()) }
+    var logQuery by remember { mutableStateOf("") }
+    var logFilter by remember { mutableIntStateOf(0) } // 0=All,1=Error,2=Warn,3=Info
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
@@ -827,12 +829,102 @@ fun SystemServicesScreen(
                 ServiceStatusRow("Ping من WAN", svc.pingWan, warnIfOn = true)
             }
         }
-        item { SectionTitle("سجل نظام الراوتر") }
-        items(state.routerLogs) { line ->
-            GlassCard(cornerRadius = 14.dp, contentPadding = 12.dp) {
-                Text(line, color = nc.textSecondary, fontSize = 11.sp)
+        item { SectionTitle("سجل نظام الراوتر (${state.routerLogs.size})") }
+        item {
+            val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    androidx.compose.foundation.lazy.LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val labels = listOf("الكل", "خطأ", "تحذير", "معلومات")
+                        items(labels.size) { idx ->
+                            FilterChip(
+                                selected = logFilter == idx,
+                                onClick = { logFilter = idx },
+                                label = { Text(labels[idx], fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            val filteredNow = filterRouterLogs(state.routerLogs, logFilter, logQuery)
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(filteredNow.joinToString("\n")))
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "نسخ السجل", tint = NcColors.SkyBlue, modifier = Modifier.size(18.dp))
+                    }
+                }
+                OutlinedTextField(
+                    value = logQuery,
+                    onValueChange = { logQuery = it },
+                    placeholder = { Text("بحث في السجل (مثال: DHCP أو PPP أو WiFi)") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
+        val filteredLogs = filterRouterLogs(state.routerLogs, logFilter, logQuery)
+        if (filteredLogs.isEmpty()) {
+            item {
+                GlassCard(cornerRadius = 14.dp, contentPadding = 16.dp) {
+                    Text(
+                        if (state.routerLogs.isEmpty()) "لا توجد سجلات محمّلة بعد — اضغط تحديث بالأعلى لقراءتها من الراوتر."
+                        else "لا توجد أسطر مطابقة للفلتر أو البحث الحالي.",
+                        color = nc.textSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        } else {
+            items(filteredLogs) { line ->
+                val sevColor = routerLogSeverityColor(line, nc.textSecondary)
+                GlassCard(cornerRadius = 14.dp, contentPadding = 12.dp) {
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 5.dp)
+                                .size(7.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(sevColor)
+                        )
+                        Text(line, color = nc.textPrimary.copy(alpha = 0.9f), fontSize = 11.sp, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun filterRouterLogs(logs: List<String>, filterIdx: Int, query: String): List<String> {
+    val q = query.trim().lowercase()
+    return logs.filter { line ->
+        val low = line.lowercase()
+        val matchSev = when (filterIdx) {
+            1 -> low.contains("err") || low.contains("fail") || low.contains("crit") || low.contains("emerg") || low.contains("alert") || low.contains("خطأ")
+            2 -> low.contains("warn") || low.contains("timeout") || low.contains("drop") || low.contains("denied") || low.contains("تحذير")
+            3 -> low.contains("info") || low.contains("notice") || low.contains("dhcp") || low.contains("up") || low.contains("connected")
+            else -> true
+        }
+        val matchQuery = q.isBlank() || low.contains(q)
+        matchSev && matchQuery
+    }
+}
+
+private fun routerLogSeverityColor(line: String, fallback: Color): Color {
+    val low = line.lowercase()
+    return when {
+        low.contains("err") || low.contains("fail") || low.contains("crit") || low.contains("emerg") -> NcColors.DangerRose
+        low.contains("warn") || low.contains("timeout") || low.contains("drop") || low.contains("denied") -> NcColors.WarningAmber
+        low.contains("connected") || low.contains("success") -> NcColors.SuccessGreen
+        else -> fallback
     }
 }
 

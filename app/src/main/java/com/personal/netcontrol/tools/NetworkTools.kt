@@ -47,14 +47,25 @@ object NetworkTools {
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    @Suppress("DEPRECATION")
-    fun detectGatewayIp(context: Context): String {
+    fun detectGatewayIp(context: Context): String? {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val network = cm?.activeNetwork
+        val lp = network?.let { cm.getLinkProperties(it) }
+        val fromRoute = lp?.routes?.firstOrNull { it.isDefaultRoute && it.gateway != null }?.gateway?.hostAddress
+        if (!fromRoute.isNullOrBlank()) return fromRoute
+        val dhcpGateway = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            lp?.dhcpServerAddress?.hostAddress
+        } else null
+        if (!dhcpGateway.isNullOrBlank()) return dhcpGateway
+        @Suppress("DEPRECATION")
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        @Suppress("DEPRECATION")
         val dhcp = wm?.dhcpInfo
+        @Suppress("DEPRECATION")
         if (dhcp != null && dhcp.gateway != 0) {
             return Formatter.formatIpAddress(dhcp.gateway)
         }
-        return "192.168.1.1"
+        return null
     }
 
     fun isCgnatOrPrivateIp(ip: String): Boolean {
@@ -109,7 +120,7 @@ object NetworkTools {
             linkSpeedMbps = info?.linkSpeed ?: 0,
             frequencyMhz = info?.frequency ?: 0,
             localIp = localIp,
-            gatewayIp = detectGatewayIp(context),
+            gatewayIp = detectGatewayIp(context).orEmpty(),
             qualityLabel = label
         )
     }
@@ -279,35 +290,46 @@ object NetworkTools {
         }
     }
 
+    private fun probeTcpAnyPort(ip: String, ports: List<Int>, budgetMs: Int): Boolean {
+        val deadline = System.currentTimeMillis() + budgetMs
+        for (port in ports) {
+            val left = (deadline - System.currentTimeMillis()).toInt()
+            if (left <= 0) return false
+            val open = runCatching {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(ip, port), left)
+                    true
+                }
+            }.getOrDefault(false)
+            if (open) return true
+        }
+        return false
+    }
+
     suspend fun scanLan(gatewayIp: String): List<LanScanHost> = withContext(Dispatchers.IO) {
         val parts = gatewayIp.split(".")
         if (parts.size != 4) return@withContext emptyList()
         val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
-        val found = mutableListOf<LanScanHost>()
+        val ports = listOf(80, 443, 22, 53, 62078, 8080)
 
-        // Scan in batches of 32 for fast discovery (~2-3 seconds)
-        val batches = (1..254).chunked(32)
-        for (batch in batches) {
-            val res = coroutineScope {
-                batch.map { octet ->
-                    async {
-                        val ip = "$prefix.$octet"
-                        val t0 = System.nanoTime()
-                        val reachable = runCatching {
-                            InetAddress.getByName(ip).isReachable(280)
-                        }.getOrDefault(false)
-                        if (reachable) {
-                            val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                            val host = runCatching {
-                                val hn = InetAddress.getByName(ip).hostName
-                                if (hn == ip) (if (ip == gatewayIp) "الراوتر الرئيسي" else "جهاز متصل") else hn
-                            }.getOrDefault("جهاز متصل")
-                            LanScanHost(ip, host, ip == gatewayIp, ms)
-                        } else null
-                    }
-                }.awaitAll().filterNotNull()
-            }
-            found.addAll(res)
+        // Probe all 254 addresses in parallel with a 300ms TCP budget per host
+        val found = coroutineScope {
+            (1..254).map { octet ->
+                async {
+                    val ip = "$prefix.$octet"
+                    val t0 = System.nanoTime()
+                    val open = probeTcpAnyPort(ip, ports, 300)
+                    if (open) {
+                        val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                        LanScanHost(
+                            ip = ip,
+                            hostName = if (ip == gatewayIp) "الراوتر الرئيسي" else "جهاز متصل",
+                            isRouter = ip == gatewayIp,
+                            latencyMs = ms
+                        )
+                    } else null
+                }
+            }.awaitAll().filterNotNull()
         }
         found.sortedBy { it.ip.substringAfterLast(".").toIntOrNull() ?: 999 }
     }
@@ -490,28 +512,43 @@ object NetworkTools {
         state = state.copy(downloadMbps = downMbps, stage = "جاري قياس سرعة الرفع...", progress = 0.72f)
         onProgress(state)
 
-        // 3. Upload test to Netflix OCA target (two 1MB chunks / single 1.5MB POST)
+        // 3. Parallel Upload test (3 streams, 256KB chunks, 6s budget)
         var upMbps = 0.0
         val upError = runCatching {
-            val uploadUrl = fast.urls.first().let { u ->
-                if (u.contains("range=")) u else u
+            val uploadUrl = fast.urls.first()
+            val totalUpBytes = java.util.concurrent.atomic.AtomicLong(0L)
+            val upStart = System.nanoTime()
+            val upBudgetNs = 6_000_000_000L
+            val chunk = ByteArray(256_000)
+            val chunkBody = chunk.toRequestBody("application/octet-stream".toMediaType())
+
+            coroutineScope {
+                (1..3).map { _ ->
+                    async {
+                        while (System.nanoTime() - upStart < upBudgetNs) {
+                            val sent = runCatching {
+                                val req = Request.Builder()
+                                    .url(uploadUrl)
+                                    .header("User-Agent", BROWSER_UA)
+                                    .header("Origin", "https://fast.com")
+                                    .header("Referer", "https://fast.com/")
+                                    .post(chunkBody)
+                                    .build()
+                                speedClient.newCall(req).execute().use { resp ->
+                                    resp.body?.byteStream()?.use { it.readBytes() }
+                                    resp.isSuccessful
+                                }
+                            }.getOrDefault(false)
+                            totalUpBytes.addAndGet(chunk.size.toLong())
+                            if (!sent) break
+                        }
+                    }
+                }.awaitAll()
             }
-            val chunkSize = 1_500_000
-            val payload = ByteArray(chunkSize)
-            val startNs = System.nanoTime()
-            val body = payload.toRequestBody("application/octet-stream".toMediaType())
-            val req = Request.Builder()
-                .url(uploadUrl)
-                .header("User-Agent", BROWSER_UA)
-                .header("Origin", "https://fast.com")
-                .header("Referer", "https://fast.com/")
-                .post(body)
-                .build()
-            speedClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.08)
-                upMbps = (chunkSize * 8.0) / elapsedSec / 1_000_000.0
-            }
+            val elapsedSec = ((System.nanoTime() - upStart) / 1_000_000_000.0).coerceAtLeast(0.5)
+            val bytes = totalUpBytes.get()
+            if (bytes <= 0L) error("لم يتم قياس سرعة الرفع")
+            upMbps = (bytes * 8.0) / elapsedSec / 1_000_000.0
             onProgress(state.copy(uploadMbps = upMbps, progress = 0.96f))
             null
         }.getOrElse { it.message }

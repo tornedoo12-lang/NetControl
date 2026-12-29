@@ -12,8 +12,8 @@ android {
         applicationId = "com.personal.netcontrol"
         minSdk = 24
         targetSdk = 35
-        versionCode = 51
-        versionName = "2.44.0"
+        versionCode = 52
+        versionName = "2.50.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -66,6 +66,12 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    sourceSets {
+        getByName("debug") {
+            assets.srcDir("src/debug/assets")
+        }
     }
 
     packaging {

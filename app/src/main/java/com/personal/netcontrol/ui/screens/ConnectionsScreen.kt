@@ -228,7 +228,7 @@ fun ConnectionsScreen(
                                 isAutoScanning = true
                                 scanMessage = null
                                 scope.launch {
-                                    val gw = NetworkTools.detectGatewayIp(context)
+                                    val gw = NetworkTools.detectGatewayIp(context).orEmpty()
                                     val found = RouterAutoDetector.detectOnNetwork(gw)
                                     isAutoScanning = false
                                     if (found != null) {
@@ -368,7 +368,7 @@ fun ConnectionsScreen(
     }
 
     if (showAddDialog || editingRouter != null) {
-        val defaultGw = remember { NetworkTools.detectGatewayIp(context) }
+        val defaultGw = remember { NetworkTools.detectGatewayIp(context).orEmpty() }
         RouterFormDialog(
             existing = editingRouter,
             prefilledDetected = if (editingRouter == null) detectedDraft else null,

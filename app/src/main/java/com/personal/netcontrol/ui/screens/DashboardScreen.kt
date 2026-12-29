@@ -124,6 +124,38 @@ fun DashboardScreen(
             }
         }
 
+        if (state.cardErrors.isNotEmpty()) {
+            item {
+                GlassCard(cornerRadius = 16.dp, contentPadding = 12.dp) {
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.WarningAmber, null, tint = NcColors.WarningAmber, modifier = Modifier.size(18.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "تعذرت قراءة ${state.cardErrors.size} قسم (قد تظهر آخر قيم محفوظة):",
+                                color = NcColors.WarningAmber,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp
+                            )
+                            state.cardErrors.forEach { (key, msg) ->
+                                val label = when (key) {
+                                    "overview" -> "الحالة العامة"
+                                    "devices" -> "الأجهزة"
+                                    "blocked" -> "المحظورين"
+                                    "wifi24" -> "واي فاي 2.4GHz"
+                                    "wifi5" -> "واي فاي 5GHz"
+                                    "dsl" -> "خط DSL"
+                                    "dns" -> "DNS"
+                                    "pppoe" -> "WAN/PPPoE"
+                                    else -> key
+                                }
+                                Text("• $label: $msg", color = nc.textSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Hero Status Card (Frosted Glass over dynamic ambient glow)
         item {
             Surface(

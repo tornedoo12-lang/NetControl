@@ -1,6 +1,7 @@
 package com.personal.netcontrol.data.storage
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -14,8 +15,13 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+data class RouterImportResult(
+    val routers: List<RouterProfile>,
+    val needsPasswordCount: Int
+)
+
 /**
- * Local encrypted storage backed by Android Keystore (AES-256-GCM).
+ * Local encrypted storage backed by Android Keystore (AES-256-GCM) + hybrid ML-KEM-768 vault.
  * Credentials never leave the user's device.
  */
 class SecureStore(context: Context) {
@@ -23,21 +29,29 @@ class SecureStore(context: Context) {
     private val prefs = context.getSharedPreferences("netcontrol_secure_prefs", Context.MODE_PRIVATE)
     private val keyAlias = "netcontrol_master_key_v1"
 
+    /** Warning from last loadRouters() call so decrypt failures surface instead of silently wiping passwords. */
+    var lastLoadWarning: String? = null
+        private set
+
+    private fun currentVaultEpoch(): String = pqVault.keyEpoch()
+
     private fun getOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val existing = ks.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry
         if (existing != null) return existing.secretKey
 
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        val spec = KeyGenParameterSpec.Builder(
+        val builder = KeyGenParameterSpec.Builder(
             keyAlias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
-            .build()
-        generator.init(spec)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            builder.setUnlockedDeviceRequired(true)
+        }
+        generator.init(builder.build())
         return generator.generateKey()
     }
 
@@ -66,32 +80,49 @@ class SecureStore(context: Context) {
         return cipher.doFinal(ciphertext)
     }
 
-    private fun encrypt(plainText: String): String {
+    /** Returns null if encryption failed (never silently converts failure to empty password). */
+    private fun encrypt(plainText: String): String? {
         if (plainText.isEmpty()) return ""
         return runCatching {
             pqVault.encrypt(plainText)
         }.getOrElse {
-            // Fallback only if PQC init ever fails unexpectedly
             runCatching {
                 Base64.encodeToString(keystoreEncryptBytes(plainText.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
-            }.getOrDefault("")
+            }.getOrNull()
         }
     }
 
-    private fun decrypt(encoded: String): String {
+    /** Returns "" when no password is stored, or null when decryption fails. */
+    private fun decrypt(encoded: String): String? {
         if (encoded.isEmpty()) return ""
         return if (encoded.startsWith(PostQuantumVault.PREFIX_V2)) {
-            runCatching { pqVault.decrypt(encoded) }.getOrDefault("")
+            val out = runCatching { pqVault.decrypt(encoded) }.getOrNull()
+            if (out.isNullOrEmpty()) null else out
         } else {
-            // Legacy v1 Keystore AES-256-GCM seamless read
             runCatching {
                 val combined = Base64.decode(encoded, Base64.NO_WRAP)
                 String(keystoreDecryptBytes(combined), Charsets.UTF_8)
-            }.getOrDefault("")
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
         }
     }
 
+    private fun readExistingPasswordEnc(): Map<String, String> = runCatching {
+        val raw = prefs.getString("routers_json", null) ?: return emptyMap()
+        val arr = JSONArray(raw)
+        buildMap {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val enc = o.optString("passwordEnc", "")
+                if (enc.isNotEmpty()) put(o.getString("id"), enc)
+            }
+        }
+    }.getOrDefault(emptyMap())
+
+    fun routerWithPassword(id: String): RouterProfile? =
+        loadRouters().firstOrNull { it.id == id }
+
     fun loadRouters(): List<RouterProfile> {
+        lastLoadWarning = null
         val raw = prefs.getString("routers_json", null)
         if (raw.isNullOrBlank()) {
             val defaults = listOf(
@@ -120,6 +151,8 @@ class SecureStore(context: Context) {
             return defaults
         }
         var needsMigration = false
+        var decodeFailures = 0
+        val epoch = currentVaultEpoch()
         val loaded = runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -129,9 +162,17 @@ class SecureStore(context: Context) {
                         RouterModelType.valueOf(obj.getString("modelType"))
                     }.getOrDefault(RouterModelType.ZYXEL_VMG3625_T50B)
                     val encPass = obj.optString("passwordEnc", "")
-                    if (encPass.isNotEmpty() && !encPass.startsWith(PostQuantumVault.PREFIX_V2)) {
+                    val storedEpoch = obj.optString("vaultEpoch", "")
+                    val epochMismatch = encPass.isNotEmpty() && storedEpoch.isNotEmpty() && storedEpoch != epoch
+                    if (epochMismatch) {
+                        decodeFailures++
+                    } else if (encPass.isNotEmpty() && (!encPass.startsWith(PostQuantumVault.PREFIX_V2) || storedEpoch.isBlank())) {
                         needsMigration = true
                     }
+                    val plainPass = if (encPass.isEmpty() || epochMismatch) {
+                        if (encPass.isEmpty()) "" else null
+                    } else decrypt(encPass)
+                    if (plainPass == null && !epochMismatch) decodeFailures++
                     add(
                         RouterProfile(
                             id = obj.getString("id"),
@@ -140,7 +181,7 @@ class SecureStore(context: Context) {
                             host = obj.optString("host", "192.168.1.1"),
                             useHttps = obj.optBoolean("useHttps", true),
                             username = obj.optString("username", "admin"),
-                            password = decrypt(encPass),
+                            password = plainPass.orEmpty(),
                             lastConnectedMillis = obj.optLong("lastConnectedMillis", System.currentTimeMillis()),
                             firmwareVersion = obj.optString("firmwareVersion", ""),
                             remoteHost = obj.optString("remoteHost", ""),
@@ -150,7 +191,15 @@ class SecureStore(context: Context) {
                     )
                 }
             }
-        }.getOrDefault(emptyList())
+        }.getOrElse {
+            lastLoadWarning = "ملف إعدادات الراوترات تالف وغير مقروء. لم يتم مسح أي بيانات — يمكنك استيراد نسخة احتياطية."
+            return emptyList()
+        }
+        if (decodeFailures > 0) {
+            // Never run migration or overwrite stored ciphertext on decrypt failure
+            lastLoadWarning = "الخزنة غير متاحة أو تغيّر مفتاحها: تعذر فك تشفير كلمة مرور $decodeFailures راوتر. كلمات المرور القديمة ما زالت محفوظة كما هي — افتح الراوتر وأعد إدخال كلمة المرور مرة واحدة."
+            return loaded
+        }
         if (needsMigration && loaded.isNotEmpty()) {
             // Re-encrypt legacy v1 credentials under hybrid ML-KEM-768 + AES-256-GCM seamlessly
             runCatching { saveRouters(loaded) }
@@ -159,8 +208,12 @@ class SecureStore(context: Context) {
     }
 
     fun saveRouters(routers: List<RouterProfile>) {
+        val existing = readExistingPasswordEnc()
+        val epoch = currentVaultEpoch()
         val arr = JSONArray()
         routers.forEach { r ->
+            val fresh = if (r.password.isEmpty()) null else encrypt(r.password)
+            val encPass = fresh ?: existing[r.id] ?: ""
             arr.put(
                 JSONObject().apply {
                     put("id", r.id)
@@ -169,7 +222,20 @@ class SecureStore(context: Context) {
                     put("host", r.host)
                     put("useHttps", r.useHttps)
                     put("username", r.username)
-                    put("passwordEnc", encrypt(r.password))
+                    put("passwordEnc", encPass)
+                    if (epoch.isNotEmpty() && fresh != null) {
+                        put("vaultEpoch", epoch)
+                    } else if (existing.containsKey(r.id)) {
+                        // Preserve epoch if keeping prior ciphertext
+                        put("vaultEpoch", prefs.getString("routers_json", null)?.let { oldRaw ->
+                            runCatching {
+                                val oldArr = JSONArray(oldRaw)
+                                (0 until oldArr.length()).map { oldArr.getJSONObject(it) }
+                                    .firstOrNull { it.optString("id") == r.id }
+                                    ?.optString("vaultEpoch", "").orEmpty()
+                            }.getOrDefault("")
+                        }.orEmpty())
+                    }
                     put("lastConnectedMillis", r.lastConnectedMillis)
                     put("firmwareVersion", r.firmwareVersion)
                     put("remoteHost", r.remoteHost)
@@ -193,23 +259,37 @@ class SecureStore(context: Context) {
                     put("useHttps", r.useHttps)
                     put("username", r.username)
                     // Password intentionally omitted from plain JSON export for safety
+                    put("lastConnectedMillis", r.lastConnectedMillis)
                     put("firmwareVersion", r.firmwareVersion)
                     put("remoteHost", r.remoteHost)
                     put("trustSelfSignedRemote", r.trustSelfSignedRemote)
+                    put("preferRemote", r.preferRemote)
                 }
             )
         }
-        return arr.toString(2)
+        return JSONObject().apply {
+            put("version", EXPORT_VERSION)
+            put("exportedAtMillis", System.currentTimeMillis())
+            put("routers", arr)
+        }.toString(2)
     }
 
-    fun importRoutersJson(json: String): List<RouterProfile> {
-        val arr = JSONArray(json)
-        return buildList {
+    fun importRoutersJson(json: String): RouterImportResult {
+        val trimmed = json.trim()
+        val arr = if (trimmed.startsWith("{")) {
+            val root = JSONObject(trimmed)
+            root.optJSONArray("routers") ?: JSONArray()
+        } else {
+            JSONArray(trimmed)
+        }
+        var needsPassword = 0
+        val list = buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val model = runCatching {
                     RouterModelType.valueOf(obj.optString("modelType", RouterModelType.ZYXEL_VMG3625_T50B.name))
                 }.getOrDefault(RouterModelType.ZYXEL_VMG3625_T50B)
+                if (obj.has("password") && obj.optString("password", "").isNotEmpty()) needsPassword++
                 add(
                     RouterProfile(
                         id = obj.optString("id", "imp_${System.currentTimeMillis()}_$i"),
@@ -218,12 +298,29 @@ class SecureStore(context: Context) {
                         host = obj.optString("host", "192.168.1.1"),
                         useHttps = obj.optBoolean("useHttps", true),
                         username = obj.optString("username", "admin"),
-                        password = obj.optString("password", ""),
-                        firmwareVersion = obj.optString("firmwareVersion", "")
+                        password = "",
+                        lastConnectedMillis = obj.optLong("lastConnectedMillis", System.currentTimeMillis()),
+                        firmwareVersion = obj.optString("firmwareVersion", ""),
+                        remoteHost = obj.optString("remoteHost", ""),
+                        trustSelfSignedRemote = obj.optBoolean("trustSelfSignedRemote", false),
+                        preferRemote = obj.optBoolean("preferRemote", false)
                     )
                 )
             }
         }
+        return RouterImportResult(list, needsPassword)
+    }
+
+    fun saveChannelScanEndpoint(routerId: String, endpoint: String) {
+        if (routerId.isBlank()) return
+        prefs.edit().putString("ch_scan_ep_$routerId", endpoint).apply()
+    }
+
+    fun loadChannelScanEndpoint(routerId: String): String? =
+        if (routerId.isBlank()) null else prefs.getString("ch_scan_ep_$routerId", null)?.takeIf { it.isNotBlank() }
+
+    companion object {
+        private const val EXPORT_VERSION = 2
     }
 
     fun loadDeviceAliases(): Map<String, String> {
@@ -252,6 +349,99 @@ class SecureStore(context: Context) {
         if (!next.add(lower)) next.remove(lower)
         prefs.edit().putStringSet("alert_macs", next).apply()
         return next
+    }
+
+    fun loadDeviceHistory(routerId: String): List<com.personal.netcontrol.data.model.ConnectedDevice> {
+        if (routerId.isBlank()) return emptyList()
+        val raw = prefs.getString("dev_history_$routerId", null) ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            val list = mutableListOf<com.personal.netcontrol.data.model.ConnectedDevice>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val mac = o.optString("mac", "").trim().lowercase()
+                if (mac.isBlank()) continue
+                val connName = o.optString("conn", "UNKNOWN")
+                val connType = runCatching {
+                    com.personal.netcontrol.data.model.DeviceConnectionType.valueOf(connName)
+                }.getOrDefault(com.personal.netcontrol.data.model.DeviceConnectionType.UNKNOWN)
+                list.add(
+                    com.personal.netcontrol.data.model.ConnectedDevice(
+                        id = mac,
+                        hostName = o.optString("name", "جهاز متصل").ifBlank { "جهاز متصل" },
+                        ipAddress = o.optString("ip", ""),
+                        macAddress = mac,
+                        connectionType = connType,
+                        isActive = false,
+                        deviceTypeLabel = o.optString("typeLabel", ""),
+                        vendorClassId = o.optString("vendor", ""),
+                        addressSource = o.optString("addrSrc", ""),
+                        isGuestWifi = o.optBoolean("guest", false),
+                        lastSeenMillis = o.optLong("lastSeen", 0L)
+                    )
+                )
+            }
+            list.sortedByDescending { it.lastSeenMillis }
+        }.getOrDefault(emptyList())
+    }
+
+    fun mergeDeviceHistory(
+        routerId: String,
+        onlineDevices: List<com.personal.netcontrol.data.model.ConnectedDevice>
+    ): List<com.personal.netcontrol.data.model.ConnectedDevice> {
+        if (routerId.isBlank()) return emptyList()
+        val now = System.currentTimeMillis()
+        val byMac = linkedMapOf<String, com.personal.netcontrol.data.model.ConnectedDevice>()
+        loadDeviceHistory(routerId).forEach { byMac[it.macAddress.lowercase()] = it }
+        onlineDevices.forEach { d ->
+            val key = d.macAddress.lowercase()
+            if (key.isBlank()) return@forEach
+            val prev = byMac[key]
+            byMac[key] = d.copy(
+                id = key,
+                macAddress = key,
+                hostName = if (d.hostName.isNotBlank() && d.hostName != "جهاز متصل") d.hostName else (prev?.hostName ?: d.hostName),
+                deviceTypeLabel = d.deviceTypeLabel.ifBlank { prev?.deviceTypeLabel.orEmpty() },
+                vendorClassId = d.vendorClassId.ifBlank { prev?.vendorClassId.orEmpty() },
+                addressSource = d.addressSource.ifBlank { prev?.addressSource.orEmpty() },
+                isActive = false,
+                lastSeenMillis = now
+            )
+        }
+        val capped = byMac.values.sortedByDescending { it.lastSeenMillis }.take(150)
+        persistDeviceHistory(routerId, capped)
+        return capped
+    }
+
+    fun forgetDeviceHistory(routerId: String, mac: String): List<com.personal.netcontrol.data.model.ConnectedDevice> {
+        if (routerId.isBlank()) return emptyList()
+        val lower = mac.trim().lowercase()
+        val next = loadDeviceHistory(routerId).filterNot { it.macAddress.lowercase() == lower }
+        persistDeviceHistory(routerId, next)
+        return next
+    }
+
+    private fun persistDeviceHistory(
+        routerId: String,
+        items: List<com.personal.netcontrol.data.model.ConnectedDevice>
+    ) {
+        val arr = org.json.JSONArray()
+        items.forEach { d ->
+            arr.put(
+                JSONObject().apply {
+                    put("mac", d.macAddress.lowercase())
+                    put("name", d.hostName)
+                    put("ip", d.ipAddress)
+                    put("conn", d.connectionType.name)
+                    put("typeLabel", d.deviceTypeLabel)
+                    put("vendor", d.vendorClassId)
+                    put("addrSrc", d.addressSource)
+                    put("guest", d.isGuestWifi)
+                    put("lastSeen", d.lastSeenMillis)
+                }
+            )
+        }
+        prefs.edit().putString("dev_history_$routerId", arr.toString()).apply()
     }
 
     fun loadQuotaGb(): Double = prefs.getFloat("quota_gb", 140f).toDouble()
@@ -296,13 +486,14 @@ class SecureStore(context: Context) {
             put("aesKeyB64", aesKeyB64)
             put("cookieHeader", cookieHeader)
         }
-        prefs.edit().putString("session_enc_$routerId", encrypt(obj.toString())).apply()
+        val encrypted = encrypt(obj.toString()) ?: return
+        prefs.edit().putString("session_enc_$routerId", encrypted).apply()
     }
 
     fun loadZyxelSession(routerId: String): SavedZyxelSession? {
         val enc = prefs.getString("session_enc_$routerId", null) ?: return null
         val plain = decrypt(enc)
-        if (plain.isBlank()) return null
+        if (plain.isNullOrBlank()) return null
         return runCatching {
             val obj = JSONObject(plain)
             val sk = obj.optString("sessionKey", "")

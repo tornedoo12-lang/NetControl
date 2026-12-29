@@ -31,6 +31,8 @@ import com.personal.netcontrol.ui.components.*
 import com.personal.netcontrol.ui.theme.LocalNcColors
 import com.personal.netcontrol.ui.theme.NcColors
 import com.personal.netcontrol.viewmodel.AppUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ToolsScreen(
@@ -117,8 +119,10 @@ fun ToolsScreen(
                             ToolCard("استهلاك هذا الهاتف", "اليوم والشهر", Icons.Rounded.DataUsage, NcColors.SuccessGreen, Modifier.weight(1f)) {
                                 onOpenDataUsage()
                             }
-                            ToolCard("كود وسورس البرنامج", "عرض ونسخ ملفات الكود", Icons.Rounded.Code, NcColors.SoftViolet, Modifier.weight(1f)) {
-                                activeTool = "source"
+                            if (com.personal.netcontrol.BuildConfig.DEBUG) {
+                                ToolCard("كود وسورس البرنامج", "عرض ونسخ ملفات الكود", Icons.Rounded.Code, NcColors.SoftViolet, Modifier.weight(1f)) {
+                                    activeTool = "source"
+                                }
                             }
                         }
                     }
@@ -599,21 +603,41 @@ private fun SourceCodeToolView(onBack: () -> Unit) {
     var selectedFile by remember(files) { mutableStateOf(files.firstOrNull().orEmpty()) }
     var searchQuery by remember { mutableStateOf("") }
     var copiedFeedback by remember { mutableStateOf(false) }
+    var fileContent by remember { mutableStateOf("") }
+    var isLoadingFile by remember { mutableStateOf(false) }
 
-    val fileContent = remember(selectedFile) {
-        if (selectedFile.isBlank()) "" else {
+    LaunchedEffect(selectedFile) {
+        if (selectedFile.isBlank()) {
+            fileContent = ""
+            isLoadingFile = false
+            return@LaunchedEffect
+        }
+        isLoadingFile = true
+        fileContent = withContext(Dispatchers.IO) {
             runCatching {
                 context.assets.open("src/$selectedFile").bufferedReader().use { it.readText() }
             }.getOrDefault("")
         }
+        isLoadingFile = false
     }
 
+    LaunchedEffect(copiedFeedback) {
+        if (copiedFeedback) {
+            kotlinx.coroutines.delay(1_600)
+            copiedFeedback = false
+        }
+    }
+
+    // No silent truncation — render every line or every search match
     val filteredLines = remember(fileContent, searchQuery) {
         val all = fileContent.lines()
-        if (searchQuery.isBlank()) all.take(400)
-        else all.mapIndexedNotNull { idx, line ->
-            if (line.contains(searchQuery, ignoreCase = true)) "${idx + 1}: $line" else null
-        }.take(250)
+        if (searchQuery.isBlank()) {
+            all
+        } else {
+            all.mapIndexedNotNull { idx, line ->
+                if (line.contains(searchQuery, ignoreCase = true)) "${idx + 1}: $line" else null
+            }
+        }
     }
 
     LazyColumn(
@@ -706,15 +730,36 @@ private fun SourceCodeToolView(onBack: () -> Unit) {
                             fontSize = 11.sp,
                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
                         )
-                        Spacer(Modifier.height(6.dp))
+                        val shownNote = when {
+                            isLoadingFile -> "جارٍ تحميل الملف..."
+                            searchQuery.isNotBlank() -> "نتائج البحث: ${filteredLines.size} سطر من ${fileContent.lines().size}"
+                            else -> "يتم عرض الملف كاملاً (${filteredLines.size} سطر)"
+                        }
                         Text(
-                            text = filteredLines.joinToString("\n"),
-                            color = nc.textPrimary,
-                            fontSize = 10.5.sp,
-                            lineHeight = 15.sp,
-                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                            text = shownNote,
+                            color = nc.textSecondary,
+                            fontSize = 10.5.sp
                         )
+                        if (isLoadingFile) {
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
                     }
+                }
+            }
+        }
+
+        if (!isLoadingFile && filteredLines.isNotEmpty()) {
+            items(filteredLines.size) { index ->
+                CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
+                    Text(
+                        text = filteredLines[index],
+                        color = nc.textPrimary,
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }

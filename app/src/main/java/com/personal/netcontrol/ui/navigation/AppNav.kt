@@ -147,7 +147,8 @@ fun NetControlApp(viewModel: MainViewModel) {
                     onBlock = { viewModel.blockDevice(it) },
                     onUnblock = { viewModel.unblockDevice(it) },
                     onSaveAlias = { mac, alias -> viewModel.saveDeviceAlias(mac, alias) },
-                    onToggleAlert = { viewModel.toggleDeviceAlert(it) }
+                    onToggleAlert = { viewModel.toggleDeviceAlert(it) },
+                    onForgetDevice = { viewModel.forgetDevice(it) }
                 )
             }
 

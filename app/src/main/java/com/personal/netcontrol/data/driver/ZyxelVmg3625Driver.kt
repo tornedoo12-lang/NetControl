@@ -67,15 +67,17 @@ class ZyxelVmg3625Driver(
     private var cachedWanObj: JSONObject? = null
 
     private data class CacheEntry(val data: JSONObject, val timestampMs: Long)
-    private val oidCache = HashMap<String, CacheEntry>()
+    private val oidCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry>()
     private val cacheTtlMs = 4_000L
 
-    private val logs = mutableListOf<String>()
-    override val diagnosticLog: List<String> get() = logs.toList()
+    private val logs = java.util.Collections.synchronizedList(mutableListOf<String>())
+    override val diagnosticLog: List<String> get() = synchronized(logs) { logs.toList() }
 
     private fun log(msg: String) {
-        if (logs.size > 100) logs.removeAt(0)
-        logs.add(msg)
+        synchronized(logs) {
+            if (logs.size > 100) logs.removeAt(0)
+            logs.add(msg)
+        }
     }
 
     private fun urlWithSession(path: String): String {
@@ -146,7 +148,11 @@ class ZyxelVmg3625Driver(
     }
 
     private fun redactSecrets(text: String): String {
-        return text.replace(
+        val withoutUrlKeys = text.replace(
+            Regex("(sessionkey=)[^&\\s\"']+", RegexOption.IGNORE_CASE),
+            "$1***"
+        )
+        return withoutUrlKeys.replace(
             Regex(
                 "\"(wifiPassword|PreSharedKey|X_ZYXEL_Passphrase|Password|Input_Passwd|KeyPassphrase|PSK|psk_value|PskDisplay|AutoGenPSKValue|RadiusSecret|pppPassword|pppUsername|wpaPskKey|WPAPSK|passphrase|secret|SerialNumber)\"\\s*:\\s*\"[^\"]*\"",
                 RegexOption.IGNORE_CASE
@@ -224,77 +230,90 @@ class ZyxelVmg3625Driver(
         encryptPayload: Boolean = true,
         verboseLog: Boolean = true
     ): DriverResult<JSONObject> = withContext(Dispatchers.IO) {
-        runCatching {
-            val targetUrl = if (useSession) urlWithSession(path) else "$baseUrl$path"
-            val upperMethod = method.uppercase()
-            val builder = Request.Builder()
-                .url(targetUrl)
-                .header("Accept", "application/json, text/plain, */*")
-                .header("X-Requested-With", "XMLHttpRequest")
-                .header("Referer", "$baseUrl/")
-                .header("Origin", baseUrl)
+        val upperMethod = method.uppercase()
+        val maxAttempts = if (upperMethod == "GET") 2 else 1
+        var lastError: Throwable? = null
 
-            if (useSession && upperMethod in setOf("POST", "PUT", "DELETE")) {
-                sessionKey?.takeIf { it.isNotBlank() }?.let { sk ->
-                    builder.header("CSRFToken", sk)
+        for (attempt in 1..maxAttempts) {
+            try {
+                val targetUrl = if (useSession) urlWithSession(path) else "$baseUrl$path"
+                val builder = Request.Builder()
+                    .url(targetUrl)
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .header("Referer", "$baseUrl/")
+                    .header("Origin", baseUrl)
+
+                if (useSession && upperMethod in setOf("POST", "PUT", "DELETE")) {
+                    sessionKey?.takeIf { it.isNotBlank() }?.let { sk ->
+                        builder.header("CSRFToken", sk)
+                    }
                 }
+
+                val bodyObj = if (payload != null) {
+                    val key = aesKey
+                    if (encryptPayload && useAesEncryption && key != null) {
+                        encryptAes(payload.toString(), key)
+                    } else payload
+                } else null
+
+                when (upperMethod) {
+                    "GET" -> builder.get()
+                    "POST" -> builder.post((bodyObj?.toString() ?: "{}").toRequestBody(jsonMedia))
+                    "PUT" -> builder.put((bodyObj?.toString() ?: "{}").toRequestBody(jsonMedia))
+                    "DELETE" -> builder.delete()
+                    else -> builder.get()
+                }
+
+                client.newCall(builder.build()).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    val decrypted = decryptIfNeeded(raw)
+                    if (resp.isSuccessful) {
+                        maybeUpdateSessionKey(decrypted)
+                    }
+                    val wasEncrypted = raw.contains("\"content\"") && raw.contains("\"iv\"")
+                    if (verboseLog) {
+                        log("$upperMethod $path -> HTTP ${resp.code} (enc=$wasEncrypted) ${redactSecrets(decrypted.toString()).take(220)}")
+                    }
+                    if (!resp.isSuccessful) {
+                        val readable = redactSecrets(
+                            if (decrypted.length() > 0) decrypted.toString() else raw
+                        ).take(220)
+                        return@withContext DriverResult.Error("HTTP ${resp.code} على $path", readable)
+                    }
+                    val obj0 = extractArray(decrypted).optJSONObject(0)
+                    val zcfgResult = listOf(
+                        decrypted.optString("result", ""),
+                        decrypted.optString("ret", ""),
+                        decrypted.optString("Ret", ""),
+                        obj0?.optString("Ret", "").orEmpty(),
+                        obj0?.optString("ret", "").orEmpty(),
+                        obj0?.optString("result", "").orEmpty()
+                    ).firstOrNull { it.isNotBlank() }.orEmpty().trim()
+                    if (upperMethod in setOf("POST", "PUT", "DELETE") &&
+                        zcfgResult.startsWith("ZCFG_", ignoreCase = true) &&
+                        !zcfgResult.equals("ZCFG_SUCCESS", ignoreCase = true)
+                    ) {
+                        val replyMsg = decrypted.optString("ReplyMsg", obj0?.optString("ReplyMsg", "").orEmpty()).trim()
+                        val detail = if (replyMsg.isNotBlank()) "$zcfgResult ($replyMsg)" else zcfgResult
+                        val readable = redactSecrets(decrypted.toString()).take(220)
+                        return@withContext DriverResult.Error("رفض الراوتر التعديل: $detail", readable)
+                    }
+                    return@withContext DriverResult.Success(decrypted)
+                }
+            } catch (e: Throwable) {
+                lastError = e
+                val isTransientTimeout = e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException
+                if (attempt < maxAttempts && isTransientTimeout) {
+                    log("$upperMethod $path timeout — retrying once...")
+                    kotlinx.coroutines.delay(350)
+                    continue
+                }
+                break
             }
-
-            val bodyObj = if (payload != null) {
-                val key = aesKey
-                if (encryptPayload && useAesEncryption && key != null) {
-                    encryptAes(payload.toString(), key)
-                } else payload
-            } else null
-
-            when (upperMethod) {
-                "GET" -> builder.get()
-                "POST" -> builder.post((bodyObj?.toString() ?: "{}").toRequestBody(jsonMedia))
-                "PUT" -> builder.put((bodyObj?.toString() ?: "{}").toRequestBody(jsonMedia))
-                "DELETE" -> builder.delete()
-                else -> builder.get()
-            }
-
-            client.newCall(builder.build()).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                val decrypted = decryptIfNeeded(raw)
-                if (resp.isSuccessful) {
-                    maybeUpdateSessionKey(decrypted)
-                }
-                val wasEncrypted = raw.contains("\"content\"") && raw.contains("\"iv\"")
-                if (verboseLog) {
-                    log("$upperMethod $path -> HTTP ${resp.code} (enc=$wasEncrypted) ${redactSecrets(decrypted.toString()).take(220)}")
-                }
-                if (!resp.isSuccessful) {
-                    val readable = redactSecrets(
-                        if (decrypted.length() > 0) decrypted.toString() else raw
-                    ).take(220)
-                    return@withContext DriverResult.Error("HTTP ${resp.code} على $path", readable)
-                }
-                val obj0 = extractArray(decrypted).optJSONObject(0)
-                val zcfgResult = listOf(
-                    decrypted.optString("result", ""),
-                    decrypted.optString("ret", ""),
-                    decrypted.optString("Ret", ""),
-                    obj0?.optString("Ret", "").orEmpty(),
-                    obj0?.optString("ret", "").orEmpty(),
-                    obj0?.optString("result", "").orEmpty()
-                ).firstOrNull { it.isNotBlank() }.orEmpty().trim()
-                if (upperMethod in setOf("POST", "PUT", "DELETE") &&
-                    zcfgResult.startsWith("ZCFG_", ignoreCase = true) &&
-                    !zcfgResult.equals("ZCFG_SUCCESS", ignoreCase = true)
-                ) {
-                    val replyMsg = decrypted.optString("ReplyMsg", obj0?.optString("ReplyMsg", "").orEmpty()).trim()
-                    val detail = if (replyMsg.isNotBlank()) "$zcfgResult ($replyMsg)" else zcfgResult
-                    val readable = redactSecrets(decrypted.toString()).take(220)
-                    return@withContext DriverResult.Error("رفض الراوتر التعديل: $detail", readable)
-                }
-                DriverResult.Success(decrypted)
-            }
-        }.getOrElse { e ->
-            log("$method $path FAILED: ${e.message}")
-            DriverResult.Error("تعذر الاتصال بـ $effectiveHost", e.message.orEmpty())
         }
+        log("$method $path FAILED: ${lastError?.message}")
+        DriverResult.Error("تعذر الاتصال بـ $effectiveHost", lastError?.message.orEmpty())
     }
 
     private suspend fun fetchCgiRawText(path: String): String? = withContext(Dispatchers.IO) {
@@ -455,10 +474,20 @@ class ZyxelVmg3625Driver(
             }.getOrElse {
                 aesKey = null
                 useAesEncryption = false
-                innerPayload
+                return@withContext DriverResult.Error(
+                    "تعذر تشفير بيانات الدخول بالمفتاح العام للراوتر. لن نرسل كلمة المرور بدون تشفير."
+                )
             }
         } else {
-            log("Auth: Plain JSON")
+            if (isRemoteTarget || !profile.useHttps) {
+                log("Auth refused: no RSA key on ${if (isRemoteTarget) "remote" else "http"} target")
+                return@withContext DriverResult.Error(
+                    "الراوتر لم يرجع مفتاح تشفير RSA، ولن نرسل كلمة المرور بدون تشفير " +
+                        (if (isRemoteTarget) "من خارج الشبكة" else "عبر HTTP غير المشفّر") +
+                        ". فعّل HTTPS على الراوتر وحاول مجدداً."
+                )
+            }
+            log("Auth: Plain JSON (local HTTPS, RSA key unavailable)")
             innerPayload
         }
 
@@ -538,7 +567,13 @@ class ZyxelVmg3625Driver(
         } ?: items.firstOrNull() ?: JSONObject()
     }
 
-    private fun normalizeMbps(raw: Double): Double = if (raw > 1000.0) raw / 1000.0 else raw
+    private fun normalizeMbps(raw: Double, unitRaw: String = ""): Double = when (unitRaw.trim().lowercase()) {
+        "kbps", "kbit/s", "kb/s", "k" -> raw / 1000.0
+        "bps", "bit/s", "b/s" -> raw / 1_000_000.0
+        "mbps", "mbit/s", "mb/s", "m" -> raw
+        // TR-181 DslChannelInfo rates on Zyxel V550 are defined in Kbps (confirmed: 40957 = 40.96 Mbps)
+        else -> raw / 1000.0
+    }
     private fun normalizeDb(raw: Double): Double = if (raw > 80.0) raw / 10.0 else raw
 
     private fun readDouble(obj: JSONObject, vararg keys: String): Double {
@@ -599,24 +634,107 @@ class ZyxelVmg3625Driver(
         )
     }
 
+    private data class WlanStationMeta(
+        val rssiDbm: Int? = null,
+        val snrDb: Int? = null,
+        val phyRateMbps: Int? = null,
+        val bandHint: String = "",
+        val ssidHint: String = ""
+    )
+
+    private fun parseWlanTableStations(rawText: String?): Map<String, WlanStationMeta> {
+        if (rawText.isNullOrBlank()) return emptyMap()
+        val out = mutableMapOf<String, WlanStationMeta>()
+        val macRegex = Regex("^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$")
+
+        fun readIntAny(o: JSONObject, vararg keys: String): Int? {
+            for (k in keys) {
+                if (!o.has(k)) continue
+                val raw = o.opt(k)?.toString()?.trim().orEmpty()
+                val num = Regex("-?\\d+").find(raw)?.value?.toIntOrNull()
+                if (num != null) return num
+            }
+            return null
+        }
+
+        fun walk(node: Any?) {
+            when (node) {
+                is JSONObject -> {
+                    val mac = listOf("MACAddress", "MacAddr", "mac", "MAC", "PhysAddress", "StationMAC", "sta_mac")
+                        .firstNotNullOfOrNull { k -> node.optString(k, "").trim().takeIf { macRegex.matches(it) } }
+                    if (mac != null) {
+                        val rssi = readIntAny(node, "RSSI", "rssi", "X_ZYXEL_RSSI", "SignalStrengthDbm")?.takeIf { it in -110..-1 }
+                        val snr = readIntAny(node, "SNR", "snr", "X_ZYXEL_SNR")?.takeIf { it in 0..90 }
+                        val rateRaw = readIntAny(node, "LastDataDownlinkRate", "TxRate", "PhyRate", "X_ZYXEL_PhyRate", "rate", "speed")
+                        val rateMbps = rateRaw?.let { if (it > 10_000) it / 1000 else it }?.takeIf { it in 1..10_000 }
+                        val band = node.optString("Band", node.optString("band", node.optString("OperatingFrequencyBand", "")))
+                        val ssid = node.optString("SSID", node.optString("ssid", ""))
+                        if (rssi != null || snr != null || rateMbps != null || band.isNotBlank() || ssid.isNotBlank()) {
+                            out[mac.lowercase().replace('-', ':')] = WlanStationMeta(rssi, snr, rateMbps, band, ssid)
+                        }
+                    } else {
+                        node.keys().forEach { k -> walk(node.opt(k)) }
+                    }
+                }
+                is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))
+            }
+        }
+
+        runCatching {
+            val trimmed = rawText.trim()
+            if (trimmed.startsWith("{")) walk(JSONObject(trimmed))
+            else if (trimmed.startsWith("[")) walk(JSONArray(trimmed))
+        }
+        return out
+    }
+
+    private fun inferDeviceTypeLabel(hostName: String, vendor: String, connType: DeviceConnectionType): String {
+        val hay = "$hostName $vendor".lowercase()
+        return when {
+            hay.contains("iphone") || hay.contains("ipad") -> "Apple"
+            hay.contains("macbook") || hay.contains("imac") || hay.contains("apple") -> "Apple / Mac"
+            hay.contains("android") || hay.contains("samsung") || hay.contains("galaxy") || hay.contains("sm-") -> "هاتف أندرويد"
+            hay.contains("xiaomi") || hay.contains("redmi") || hay.contains("poco") -> "Xiaomi"
+            hay.contains("huawei") || hay.contains("honor") -> "Huawei / Honor"
+            hay.contains("oppo") || hay.contains("realme") || hay.contains("vivo") || hay.contains("oneplus") -> "هاتف ذكي"
+            hay.contains("tv") || hay.contains("bravia") || hay.contains("webos") || hay.contains("tizen") || hay.contains("roku") || hay.contains("chromecast") || hay.contains("firetv") -> "تلفاز ذكي"
+            hay.contains("playstation") || hay.contains("ps4") || hay.contains("ps5") || hay.contains("xbox") || hay.contains("nintendo") -> "منصة ألعاب"
+            hay.contains("laptop") || hay.contains("desktop") || hay.contains("win") || hay.contains("msft") || hay.contains("ubuntu") || hay.contains("linux") || hay.contains("pc") -> "كمبيوتر / لابتوب"
+            hay.contains("printer") || hay.contains("epson") || hay.contains("canon") || hay.contains("hp") || hay.contains("brother") -> "طابعة"
+            hay.contains("cam") || hay.contains("hikvision") || hay.contains("dahua") || hay.contains("ezviz") || hay.contains("tuya") || hay.contains("esp") -> "جهاز ذكي / كاميرا"
+            hay.contains("cisco") || hay.contains("wap") || hay.contains("repeater") || hay.contains("extender") || hay.contains("tp-link") || hay.contains("mikrotik") -> "مقوي / شبكة"
+            connType == DeviceConnectionType.LAN -> "جهاز سلكي"
+            else -> ""
+        }
+    }
+
     override suspend fun getConnectedDevices(): DriverResult<List<ConnectedDevice>> {
         val data = fetchOid("lanhosts")
             ?: return DriverResult.Error("تعذر قراءة قائمة الأجهزة من الراوتر.")
 
+        // Best-effort live radio metrics from V550 WLANTable_handle (real RSSI/SNR/PHY rate)
+        val wlanStations = parseWlanTableStations(fetchCgiRawText("/cgi-bin/WLANTable_handle"))
+        if (wlanStations.isNotEmpty()) {
+            log("WLANTable_handle enriched ${wlanStations.size} Wi-Fi station(s)")
+        }
+
         val rootObj = extractArray(data).optJSONObject(0) ?: data
         val list = rootObj.optJSONArray("lanhosts") ?: JSONArray()
+        val now = System.currentTimeMillis()
         val all = mutableListOf<ConnectedDevice>()
 
         for (i in 0 until list.length()) {
             val item = list.optJSONObject(i) ?: continue
-            val mac = item.optString("PhysAddress", "").trim()
+            val mac = item.optString("PhysAddress", "").trim().lowercase()
             val ip = item.optString("IPAddress", "").trim()
             if (mac.isBlank() || ip.isBlank() || ip == "0.0.0.0" || ip == profile.host) continue
 
             val active = if (item.has("Active")) item.optBoolean("Active", true) else true
-            val connStr = (item.optString("X_ZYXEL_ConnectionType") + " " + item.optString("Layer1Interface")).lowercase()
+            val layer1 = item.optString("Layer1Interface", "")
+            val stMeta = wlanStations[mac]
+            val connStr = (item.optString("X_ZYXEL_ConnectionType") + " " + layer1 + " " + stMeta?.bandHint.orEmpty()).lowercase()
             val connType = when {
-                connStr.contains("5g") || connStr.contains("ssid.5") || connStr.contains("ssid.6") || connStr.contains("radio.2") -> DeviceConnectionType.WIFI_5
+                connStr.contains("5g") || connStr.contains("ssid.5") || connStr.contains("ssid.6") || connStr.contains("ssid.7") || connStr.contains("radio.2") -> DeviceConnectionType.WIFI_5
                 connStr.contains("wi-fi") || connStr.contains("wifi") || connStr.contains("wlan") || connStr.contains("ssid.") -> DeviceConnectionType.WIFI_24
                 connStr.contains("ethernet") || connStr.contains("lan") -> DeviceConnectionType.LAN
                 else -> DeviceConnectionType.UNKNOWN
@@ -630,15 +748,52 @@ class ZyxelVmg3625Driver(
                 else -> "جهاز متصل"
             }
 
+            val isGuest = connStr.contains("guest") ||
+                Regex("ssid\\.(2|3|4|6|7|8)\\b").containsMatchIn(layer1.lowercase()) ||
+                (stMeta?.ssidHint?.contains("guest", ignoreCase = true) == true)
+
+            val signalBars = if (item.has("X_ZYXEL_SignalStrength")) {
+                item.optInt("X_ZYXEL_SignalStrength", -1).takeIf { it in 0..5 }
+            } else null
+
+            val rssiDbm = (if (item.has("X_ZYXEL_RSSI")) item.optInt("X_ZYXEL_RSSI", 0) else 0)
+                .takeIf { it in -110..-1 } ?: stMeta?.rssiDbm
+
+            val snrDb = (if (item.has("X_ZYXEL_SNR")) item.optInt("X_ZYXEL_SNR", 0) else 0)
+                .takeIf { it in 1..90 } ?: stMeta?.snrDb
+
+            val phyRateRaw = if (item.has("X_ZYXEL_PhyRate")) item.optInt("X_ZYXEL_PhyRate", 0) else 0
+            val phyRateMbps = phyRateRaw.takeIf { it > 0 }?.let { if (it > 10_000) it / 1000 else it }
+                ?: stMeta?.phyRateMbps
+
+            val bytesRx = item.optLong("X_ZYXEL_BytesReceived", 0L).coerceAtLeast(0L)
+            val bytesTx = item.optLong("X_ZYXEL_BytesSent", 0L).coerceAtLeast(0L)
+            val leaseSec = if (item.has("LeaseTimeRemaining")) {
+                item.optInt("LeaseTimeRemaining", -1).takeIf { it >= 0 }
+            } else null
+            val addrSrc = item.optString("AddressSource", "").trim()
+
             all.add(
                 ConnectedDevice(
-                    id = mac.lowercase(),
+                    id = mac,
                     hostName = displayName,
                     ipAddress = ip,
-                    macAddress = mac.lowercase(),
+                    macAddress = mac,
                     connectionType = connType,
                     isActive = active,
-                    isBlocked = false
+                    isBlocked = false,
+                    signalDbm = rssiDbm,
+                    deviceTypeLabel = inferDeviceTypeLabel(rawName, vendor, connType),
+                    vendorClassId = vendor,
+                    signalBars = signalBars,
+                    snrDb = snrDb,
+                    phyRateMbps = phyRateMbps,
+                    bytesRx = bytesRx,
+                    bytesTx = bytesTx,
+                    leaseRemainingSec = leaseSec,
+                    addressSource = addrSrc,
+                    isGuestWifi = isGuest,
+                    lastSeenMillis = if (active) now else 0L
                 )
             )
         }
@@ -650,7 +805,7 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun getBlockedMacs(): DriverResult<List<String>> {
-        val data = fetchOid("macfilter") ?: return DriverResult.Success(emptyList())
+        val data = fetchOid("macfilter") ?: return DriverResult.Error("تعذرت قراءة قائمة الأجهزة المحظورة — أعد المحاولة.")
         val macs = mutableListOf<String>()
         val macRegex = Regex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
         fun walk(node: Any?) {
@@ -757,12 +912,57 @@ class ZyxelVmg3625Driver(
         )
     }
 
+    private suspend fun verifyWifiApplied(config: WifiBandConfig, want5G: Boolean): String? {
+        val fresh = fetchOid("wlan", force = true)?.let { extractArray(it) }
+            ?: return "تعذرت إعادة قراءة إعدادات الواي فاي من الراوتر للتأكد من التطبيق."
+        cachedWlanRaw = fresh
+        val objs = (0 until fresh.length()).mapNotNull { fresh.optJSONObject(it) }
+        val after = objs.firstOrNull { o ->
+            val b = o.optString("band", "").lowercase()
+            o.optBoolean("MainSSID", false) && (if (want5G) b.contains("5") else b.contains("2.4"))
+        } ?: objs.getOrNull(if (want5G) 4 else 0)
+            ?: return "لم يتم العثور على إعدادات ${config.band} في الراوتر بعد الحفظ."
+
+        val diffs = mutableListOf<String>()
+        if (config.ssid.isNotBlank() && after.optString("SSID", "") != config.ssid) {
+            diffs.add("اسم الشبكة (SSID)")
+        }
+        val afterPass = readString(after, "PskDisplay", "psk_value", "PreSharedKey", "AutoGenPSKValue")
+        if (config.password.isNotBlank() && afterPass.isNotBlank() && afterPass != config.password) {
+            diffs.add("كلمة مرور الواي فاي")
+        }
+        if (after.has("wlEnable") && after.optBoolean("wlEnable", config.enabled) != config.enabled) {
+            diffs.add("تشغيل الراديو")
+        }
+        if (after.has("wlHide") && after.optBoolean("wlHide", config.isHidden) != config.isHidden) {
+            diffs.add("إخفاء الشبكة")
+        }
+        if (after.has("WPSEnable") && after.optBoolean("WPSEnable", config.wpsEnabled) != config.wpsEnabled) {
+            diffs.add("WPS")
+        }
+        if (after.has("MaxAssociatedDevices") && after.optInt("MaxAssociatedDevices", config.maxClients) != config.maxClients) {
+            diffs.add("أقصى عدد أجهزة")
+        }
+        val reqClean = config.channel.trim()
+        val reqAuto = reqClean.isBlank() || reqClean.startsWith("Auto", ignoreCase = true)
+        val reqNum = if (reqAuto) null else Regex("\\d+").find(reqClean)?.value
+        val gotAuto = after.optBoolean("AutoChannelEnable", false)
+        val gotNum = Regex("\\d+").find(after.optString("channel", ""))?.value
+        val channelOk = if (reqAuto) gotAuto else (reqNum == null || gotNum == reqNum)
+        if (!channelOk) diffs.add("القناة")
+
+        if (diffs.isEmpty()) return null
+        return "الراوتر رجّع قيم مختلفة عن المطلوب: ${diffs.joinToString("، ")}. افتح صفحة الراوتر أو أرسل سجل التشخيص."
+    }
+
     override suspend fun updateWifiConfig(config: WifiBandConfig): DriverResult<Unit> {
         val want5G = config.band.startsWith("5")
-        if (cachedWlanRaw == null) {
-            fetchOid("wlan")?.let { cachedWlanRaw = extractArray(it) }
-        }
-        val objs = cachedWlanRaw?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it) } }.orEmpty()
+        // Always read a fresh wlan snapshot so edits made in Router WebUI are never overwritten
+        oidCache.remove("wlan")
+        val freshArr = fetchOid("wlan", force = true)?.let { extractArray(it) }
+            ?: return DriverResult.Error("تعذرت قراءة إعدادات الواي فاي الحالية من الراوتر — لم يتم التعديل.")
+        cachedWlanRaw = freshArr
+        val objs = (0 until freshArr.length()).mapNotNull { freshArr.optJSONObject(it) }
         val matched = objs.firstOrNull { o ->
             val b = o.optString("band", "").lowercase()
             o.optBoolean("MainSSID", false) && (if (want5G) b.contains("5") else b.contains("2.4"))
@@ -781,13 +981,14 @@ class ZyxelVmg3625Driver(
         val isAutoChannel = chClean.isBlank() || chClean.startsWith("Auto", ignoreCase = true)
         val explicitChannel = if (isAutoChannel) null else Regex("\\d+").find(chClean)?.value?.toIntOrNull()
 
-        val oldAuto = matched?.optBoolean("AutoChannelEnable", false)
+        val oldAuto = matched?.optBoolean("AutoChannelEnable", false) ?: false
         val oldChannel = matched?.optInt("channel", -1) ?: -1
         val oldSsid = matched?.optString("SSID", "").orEmpty()
         val oldPass = matched?.let { readString(it, "PskDisplay", "psk_value", "PreSharedKey", "AutoGenPSKValue") }.orEmpty()
         val oldEnabled = matched?.optBoolean("wlEnable", true) ?: true
         val oldHide = matched?.optBoolean("wlHide", false) ?: false
         val oldMax = matched?.optInt("MaxAssociatedDevices", 32) ?: 32
+        val oldWps = matched?.optBoolean("WPSEnable", false) ?: false
 
         val isChannelOnly = matched != null &&
             config.ssid == oldSsid &&
@@ -795,7 +996,13 @@ class ZyxelVmg3625Driver(
             config.enabled == oldEnabled &&
             config.isHidden == oldHide &&
             config.maxClients == oldMax &&
+            config.wpsEnabled == oldWps &&
             (oldAuto != isAutoChannel || (explicitChannel != null && explicitChannel != oldChannel))
+
+        suspend fun verifyOrError(): DriverResult<Unit> {
+            val mismatch = verifyWifiApplied(config, want5G)
+            return if (mismatch == null) DriverResult.Success(Unit) else DriverResult.Error(mismatch)
+        }
 
         // Build cloned payload preserving required V550 keys (SecurityMode, encryp, bandwidth, extcha, etc.)
         val readOnlyKeys = setOf(
@@ -821,6 +1028,7 @@ class ZyxelVmg3625Driver(
             if (matched?.has("psk_value") == true) cloned.put("psk_value", config.password)
         }
         cloned.put("wlHide", config.isHidden)
+        if (config.wpsEnabled != oldWps) cloned.put("WPSEnable", config.wpsEnabled)
         cloned.put("MaxAssociatedDevices", config.maxClients.coerceIn(1, 32))
         cloned.put("X_ZYXEL_Wireless_Mode", zyxelMode)
         cloned.put("AutoChannelEnable", isAutoChannel)
@@ -891,20 +1099,31 @@ class ZyxelVmg3625Driver(
             val s0a = rawRequest("PUT", "/cgi-bin/Wireless?oid=wlan", minWl)
             if (s0a is DriverResult.Success) {
                 applyWirelessWlCheck()
-                return DriverResult.Success(Unit)
+                return verifyOrError()
             }
         }
-        val wlCloned = JSONObject(cloned.toString()).apply {
-            if (!passChanged) {
-                remove("PskDisplay")
-                remove("psk_value")
+        val changedOnly = JSONObject().apply {
+            put("Index", targetIndex)
+            if (config.ssid.isNotBlank() && config.ssid != oldSsid) put("SSID", config.ssid)
+            if (passChanged) {
+                if (matched?.has("PskDisplay") == true || matched == null) put("PskDisplay", config.password)
+                if (matched?.has("psk_value") == true) put("psk_value", config.password)
+            }
+            if (config.enabled != oldEnabled) put("wlEnable", config.enabled)
+            if (config.isHidden != oldHide) put("wlHide", config.isHidden)
+            if (config.maxClients != oldMax) put("MaxAssociatedDevices", config.maxClients.coerceIn(1, 32))
+            if (config.wpsEnabled != oldWps) put("WPSEnable", config.wpsEnabled)
+            if (zyxelMode != existingMode) put("X_ZYXEL_Wireless_Mode", zyxelMode)
+            if (isAutoChannel != oldAuto) put("AutoChannelEnable", isAutoChannel)
+            if (!isAutoChannel && explicitChannel != null && explicitChannel > 0 && explicitChannel != oldChannel) {
+                put("channel", explicitChannel)
             }
         }
-        log("WiFi S0b Wireless clone: idx=$targetIndex auto=$isAutoChannel ch=${explicitChannel ?: "auto"} bw=${wlCloned.optString("bandwidth")}")
-        val s0b = rawRequest("PUT", "/cgi-bin/Wireless?oid=wlan", wlCloned)
+        log("WiFi S0b changed-keys: keys=${changedOnly.keys().asSequence().toList().joinToString(",")}")
+        val s0b = rawRequest("PUT", "/cgi-bin/Wireless?oid=wlan", changedOnly)
         if (s0b is DriverResult.Success) {
             applyWirelessWlCheck()
-            return DriverResult.Success(Unit)
+            return verifyOrError()
         }
         if (!passChanged && matched != null && matched.has("PskDisplay") && oldPass.isNotBlank()) {
             val wlFullPsk = JSONObject(cloned.toString()).apply { put("PskDisplay", oldPass) }
@@ -912,7 +1131,7 @@ class ZyxelVmg3625Driver(
             val s0c = rawRequest("PUT", "/cgi-bin/Wireless?oid=wlan", wlFullPsk)
             if (s0c is DriverResult.Success) {
                 applyWirelessWlCheck()
-                return DriverResult.Success(Unit)
+                return verifyOrError()
             }
         }
 
@@ -929,7 +1148,7 @@ class ZyxelVmg3625Driver(
             val s1 = rawRequest("PUT", "/cgi-bin/DAL?oid=wlan", minimal)
             if (s1 is DriverResult.Success) {
                 applyWirelessWlCheck()
-                return DriverResult.Success(Unit)
+                return verifyOrError()
             }
         }
 
@@ -971,11 +1190,11 @@ class ZyxelVmg3625Driver(
         }
         log("WiFi S2 core: keys=${corePayload.keys().asSequence().toList().joinToString(",")}")
         val s2 = rawRequest("PUT", "/cgi-bin/DAL?oid=wlan", corePayload)
-        if (s2 is DriverResult.Success) return DriverResult.Success(Unit)
+        if (s2 is DriverResult.Success) return verifyOrError()
 
         // Strategy 2b: Core-only with Index in query string
         val s2b = rawRequest("PUT", "/cgi-bin/DAL?oid=wlan&Index=$targetIndex", corePayload)
-        if (s2b is DriverResult.Success) return DriverResult.Success(Unit)
+        if (s2b is DriverResult.Success) return verifyOrError()
 
         // Strategy 2c: Full clone with channel as Int, without PskDisplay (unless changed) and without extcha
         val noExtPayload = JSONObject(cloned.toString()).apply {
@@ -988,7 +1207,7 @@ class ZyxelVmg3625Driver(
         }
         log("WiFi S2c clone-no-ext: idx=$targetIndex auto=$isAutoChannel ch=${explicitChannel ?: "auto"}")
         val s2c = rawRequest("PUT", "/cgi-bin/DAL?oid=wlan", noExtPayload)
-        if (s2c is DriverResult.Success) return DriverResult.Success(Unit)
+        if (s2c is DriverResult.Success) return verifyOrError()
 
         // Strategy 2d: Full clone with channel as String
         if (!isAutoChannel && explicitChannel != null && explicitChannel > 0) {
@@ -1001,7 +1220,7 @@ class ZyxelVmg3625Driver(
             }
             log("WiFi S2d strCh: idx=$targetIndex chStr=$explicitChannel")
             val s2d = rawRequest("PUT", "/cgi-bin/DAL?oid=wlan", strChPayload)
-            if (s2d is DriverResult.Success) return DriverResult.Success(Unit)
+            if (s2d is DriverResult.Success) return verifyOrError()
         }
 
         // Strategy 2f: Full clone WITH untouched PskDisplay (exact GET object, never logged)
@@ -1011,7 +1230,7 @@ class ZyxelVmg3625Driver(
             }
             log("WiFi S2f full+psk: idx=$targetIndex auto=$isAutoChannel ch=${explicitChannel ?: "auto"}")
             val s2f = rawRequest("PUT", "/cgi-bin/DAL?oid=wlan", fullWithPsk)
-            if (s2f is DriverResult.Success) return DriverResult.Success(Unit)
+            if (s2f is DriverResult.Success) return verifyOrError()
         }
 
         // Strategy 2g: Radio-only fields (no SSID/Security/PskDisplay)
@@ -1028,7 +1247,7 @@ class ZyxelVmg3625Driver(
         }
         log("WiFi S2g radio-only: keys=${radioOnly.keys().asSequence().toList().joinToString(",")}")
         val s2g = rawRequest("PUT", "/cgi-bin/DAL?oid=wlan", radioOnly)
-        if (s2g is DriverResult.Success) return DriverResult.Success(Unit)
+        if (s2g is DriverResult.Success) return verifyOrError()
 
         // Strategy 3: Probe alternative Wi-Fi OIDs (including bare wifi_others & singleSKU variants)
         val bandStr = if (want5G) "5GHz" else "2.4GHz"
@@ -1072,7 +1291,7 @@ class ZyxelVmg3625Driver(
                         }
                         log("WiFi S3 PUT oid=$targetOid idx=${p.optInt("Index", targetIndex)} auto=$isAutoChannel ch=${explicitChannel ?: "auto"}")
                         val s3 = rawRequest("PUT", "/cgi-bin/DAL?oid=$targetOid", p)
-                        if (s3 is DriverResult.Success) return DriverResult.Success(Unit)
+                        if (s3 is DriverResult.Success) return verifyOrError()
                     }
                 } else {
                     log("Probe OK oid=$q count=0")
@@ -1268,18 +1487,26 @@ class ZyxelVmg3625Driver(
             log("WlGetScanTime radio=$bandIdx: ${redactSecrets(scanTimeRaw.replace(Regex("\\s+"), " ")).take(180)}")
         }
 
-        // 2) Trigger fresh in-router Channel Status scan (try radioIdx=0/1, radioIdx=2.4GHz/5GHz, index, and POST)
-        val scanQueryVariants = listOf(
-            "/cgi-bin/Wireless?action=WlChScan&radioIdx=$bandIdx",
-            "/cgi-bin/Wireless?action=WlChScan&radioIdx=$bandStr",
-            "/cgi-bin/Wireless?action=WlChScan&band=$bandStr",
-            "/cgi-bin/Wireless?action=WlChScan&index=$targetIndex"
-        )
-        var activeScanQuery = scanQueryVariants.first()
-        for (sq in scanQueryVariants) {
-            val trigRaw = fetchWirelessJson(sq, timeoutSec = 35) ?: continue
-            log("WlChScan trigger [$sq]: ${redactSecrets(trigRaw.replace(Regex("\\s+"), " ")).take(200)}")
-            extractScanArray(trigRaw)?.let { arr ->
+        // 2) Single trigger + single dump within a strict 20s budget (prevents repeated Wi-Fi disconnects)
+        val scanBudgetMs = 20_000L
+        val budgetStart = System.currentTimeMillis()
+        val scanResult = kotlinx.coroutines.withTimeoutOrNull(scanBudgetMs) {
+            val triggerPath = "/cgi-bin/Wireless?action=WlChScan&radioIdx=$bandIdx"
+            val trigRaw = fetchWirelessJson(triggerPath, timeoutSec = 15)
+            log("WlChScan trigger [$triggerPath]: ${redactSecrets(trigRaw.orEmpty().replace(Regex("\\s+"), " ")).take(200)}")
+
+            val activePath = if (trigRaw != null && trigRaw.contains("ZCFG_INVALID_ARGUMENTS", true)) {
+                "/cgi-bin/Wireless?action=WlChScan&index=$targetIndex"
+            } else {
+                triggerPath
+            }
+            val triggerBody = if (activePath == triggerPath) trigRaw else {
+                fetchWirelessJson(activePath, timeoutSec = 10).also {
+                    log("WlChScan trigger retry [$activePath]: ${redactSecrets(it.orEmpty().replace(Regex("\\s+"), " ")).take(160)}")
+                }
+            }
+
+            extractScanArray(triggerBody.orEmpty())?.let { arr ->
                 parseRouterChannelScan(
                     arr = arr,
                     is5GHz = want5G,
@@ -1287,44 +1514,52 @@ class ZyxelVmg3625Driver(
                     ownSsid = ownSsid,
                     ownBssid = ownBssid,
                     sourceTag = if (scanTimeStr.isNotBlank()) "WlChScan • $scanTimeStr" else "WlChScan"
-                )?.let { return@withContext DriverResult.Success(it) }
-            }
-            if (!trigRaw.contains("ZCFG_INVALID_ARGUMENTS", true)) {
-                activeScanQuery = sq
-                break
+                )
+            } ?: run {
+                val dumpPath = "$activePath&dump=1"
+                val dumpRaw = fetchWirelessJson(dumpPath, timeoutSec = 15)
+                log("WlChScan dump [$dumpPath] len=${dumpRaw?.length ?: 0}: ${redactSecrets(dumpRaw.orEmpty().replace(Regex("\\s+"), " ")).take(240)}")
+                dumpRaw?.let { raw ->
+                    extractScanArray(raw)?.let { arr ->
+                        parseRouterChannelScan(
+                            arr = arr,
+                            is5GHz = want5G,
+                            allowedChannels = allowedChannels,
+                            ownSsid = ownSsid,
+                            ownBssid = ownBssid,
+                            sourceTag = if (scanTimeStr.isNotBlank()) "Channel Status • $scanTimeStr" else "Channel Status"
+                        )
+                    }
+                }
             }
         }
+        if (scanResult != null) {
+            log("WlChScan OK: best=${scanResult.bestChannel} total=${scanResult.totalNetworksScanned}")
+            return@withContext DriverResult.Success(scanResult)
+        }
+        val spentSec = ((System.currentTimeMillis() - budgetStart) / 1000).coerceAtLeast(1)
+        log("RouterScan: WlChScan budget exceeded or unreadable after ${spentSec}s")
 
-        // 3) Dump the router's exact Channel Scan Result array
-        val dumpQueryVariants = linkedSetOf(
-            "$activeScanQuery&dump=1",
-            "/cgi-bin/Wireless?action=WlChScan&dump=1&radioIdx=$bandIdx",
-            "/cgi-bin/Wireless?action=WlChScan&dump=1&radioIdx=$bandStr",
-            "/cgi-bin/Wireless?action=WlChScan&dump=1&band=$bandStr"
-        )
-        var lastDumpSample = ""
-        for (dq in dumpQueryVariants) {
-            val dumpRaw = fetchWirelessJson(dq, timeoutSec = 25) ?: continue
-            val clean = redactSecrets(dumpRaw.replace(Regex("\\s+"), " "))
-            log("WlChScan dump [$dq] len=${dumpRaw.length}: ${clean.take(300)}")
-            if (dumpRaw.contains("ZCFG_INVALID_ARGUMENTS", true)) continue
-            lastDumpSample = clean.take(600)
-            val arr = extractScanArray(dumpRaw) ?: continue
-            val parsed = parseRouterChannelScan(
-                arr = arr,
-                is5GHz = want5G,
-                allowedChannels = allowedChannels,
-                ownSsid = ownSsid,
-                ownBssid = ownBssid,
-                sourceTag = if (scanTimeStr.isNotBlank()) "Channel Status • $scanTimeStr" else "Channel Status"
-            )
-            if (parsed != null) {
-                log("WlChScan OK: best=${parsed.bestChannel} total=${parsed.totalNetworksScanned}")
-                return@withContext DriverResult.Success(parsed)
+        // Cached working OID endpoint for this router (avoids probing 42 OIDs every time)
+        val knownEndpoint = store?.loadChannelScanEndpoint(profile.id)
+        if (!knownEndpoint.isNullOrBlank()) {
+            val r = rawRequest("GET", "/cgi-bin/DAL?oid=$knownEndpoint", verboseLog = false)
+            if (r is DriverResult.Success && r.data.optString("result") == "ZCFG_SUCCESS") {
+                val arr = extractArray(r.data)
+                if (arr.length() > 0) {
+                    parseRouterChannelScan(
+                        arr = arr,
+                        is5GHz = want5G,
+                        allowedChannels = allowedChannels,
+                        ownSsid = ownSsid,
+                        ownBssid = ownBssid,
+                        sourceTag = knownEndpoint
+                    )?.let { return@withContext DriverResult.Success(it) }
+                }
+            } else {
+                store?.saveChannelScanEndpoint(profile.id, "")
+                log("RouterScan: cached endpoint '$knownEndpoint' no longer works")
             }
-        }
-        if (lastDumpSample.isNotBlank()) {
-            return@withContext DriverResult.Error("تم استلام رد من WlChScan لكن الصيغة غير مكتملة بعد — أرسل سجل التشخيص لضبط القراءة النهائية.")
         }
 
         val candidateOids = listOf(
@@ -1387,7 +1622,10 @@ class ZyxelVmg3625Driver(
                             ownSsid = ownSsid,
                             ownBssid = ownBssid,
                             sourceTag = q.substringBefore("&")
-                        )?.let { return@withContext DriverResult.Success(it) }
+                        )?.let { parsed ->
+                            store?.saveChannelScanEndpoint(profile.id, q)
+                            return@withContext DriverResult.Success(parsed)
+                        }
                     }
                 } else if (resCode.isNotBlank() && resCode != "ZCFG_INVALID_ARGUMENTS" && resCode != "ZCFG_OBJECT_NOT_FOUND") {
                     log("RouterScan OID[$q] -> $resCode (${r.data.optString("ReplyMsg")})")
@@ -2182,10 +2420,12 @@ class ZyxelVmg3625Driver(
         val rootObj = extractArray(statusData).optJSONObject(0) ?: JSONObject()
         val devInfo = rootObj.optJSONObject("DeviceInfo") ?: JSONObject()
 
-        var downMbps = normalizeMbps(readDouble(dslObj, "DownstreamCurrRate", "CurrentDownstreamRate"))
-        var upMbps = normalizeMbps(readDouble(dslObj, "UpstreamCurrRate", "CurrentUpstreamRate"))
-        var maxDown = normalizeMbps(readDouble(dslObj, "DownstreamMaxRate", "MaxDownstreamRate", "ATNDR_Down"))
-        var maxUp = normalizeMbps(readDouble(dslObj, "UpstreamMaxRate", "MaxUpstreamRate", "ATNDR_Up"))
+        val rateUnit = readString(dslObj, "RateUnit", "X_ZYXEL_RateUnit", "DownstreamCurrRateUnit", "CurrentRateUnit")
+        var downMbps = normalizeMbps(readDouble(dslObj, "DownstreamCurrRate", "CurrentDownstreamRate"), rateUnit)
+        var upMbps = normalizeMbps(readDouble(dslObj, "UpstreamCurrRate", "CurrentUpstreamRate"), rateUnit)
+        var maxDown = normalizeMbps(readDouble(dslObj, "DownstreamMaxRate", "MaxDownstreamRate", "ATNDR_Down"), rateUnit)
+        var maxUp = normalizeMbps(readDouble(dslObj, "UpstreamMaxRate", "MaxUpstreamRate", "ATNDR_Up"), rateUnit)
+        val rateUnitNote = if (rateUnit.isBlank()) "الوحدة: Kbps (معيار TR-181)" else "وحدة السرعة من الراوتر: $rateUnit"
         var snrDown = normalizeDb(readDouble(dslObj, "DownstreamNoiseMargin", "SNRDown", "SNRMarginDown"))
         var snrUp = normalizeDb(readDouble(dslObj, "UpstreamNoiseMargin", "SNRUp", "SNRMarginUp"))
         var attnDown = normalizeDb(readDouble(dslObj, "DownstreamAttenuation", "AttenuationDown", "LineAttnDown"))
@@ -2203,8 +2443,10 @@ class ZyxelVmg3625Driver(
         var annexMode = ""
         var mod = readString(dslObj, "LinkEncapsulationUsed", "StandardUsed", "Name").ifBlank { "ITU G.993.2 (VDSL2)" }
         var dslStatus = readString(dslObj, "Status").ifBlank { if (downMbps > 0) "Up" else "متصل" }
-        val delay = readDouble(dslObj, "ActualInterleavingDelay").toInt()
-        var channelLabel = if (delay == 0) "Fast/Fast" else "Interleaved (${delay}ms)"
+        var channelLabel = if (dslObj.has("ActualInterleavingDelay")) {
+            val delay = readDouble(dslObj, "ActualInterleavingDelay").toInt()
+            if (delay == 0) "Fast/Fast" else "Interleaved (${delay}ms)"
+        } else ""
         var dslUptimeStr = ""
 
         // Primary V550 xDSL Statistics endpoint (confirmed on VMG3625-T50B / VMG8623-T50B)
@@ -2308,7 +2550,8 @@ class ZyxelVmg3625Driver(
                 outputPowerUpDbm = pwrUp,
                 capacityPercentDown = capDown,
                 capacityPercentUp = capUp,
-                annexMode = annexMode
+                annexMode = annexMode,
+                rateUnitNote = rateUnitNote
             )
         )
     }
@@ -2548,7 +2791,7 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun getPortForwardRules(): DriverResult<List<PortForwardRule>> {
-        val data = fetchOid("nat") ?: return DriverResult.Success(emptyList())
+        val data = fetchOid("nat") ?: return DriverResult.Error("تعذرت قراءة قواعد فتح المنافذ من الراوتر — أعد المحاولة.")
         val arr = extractArray(data)
         val out = mutableListOf<PortForwardRule>()
         for (i in 0 until arr.length()) {
@@ -2601,10 +2844,10 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun getLanDhcpConfig(): DriverResult<LanDhcpConfig> {
-        val data = fetchOid("lan") ?: return DriverResult.Success(LanDhcpConfig(routerIp = profile.host))
-        val o = extractArray(data).optJSONObject(0) ?: JSONObject()
+        val data = fetchOid("lan") ?: return DriverResult.Error("تعذرت قراءة إعدادات LAN/DHCP من الراوتر.")
+        val o = extractArray(data).optJSONObject(0) ?: return DriverResult.Error("استجابة LAN/DHCP فارغة.")
         val leaseSec = readDouble(o, "DHCP_LeaseTime", "LeaseTime").toInt()
-        val leaseMins = if (leaseSec > 10080) leaseSec / 60 else if (leaseSec > 0) leaseSec else 1440
+        val leaseMins = if (leaseSec > 0) (leaseSec / 60).coerceAtLeast(1) else 1440
         return DriverResult.Success(
             LanDhcpConfig(
                 routerIp = readString(o, "IPAddress", "LanIP").ifBlank { profile.host },
@@ -2634,7 +2877,7 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun getStaticDhcpLeases(): DriverResult<List<StaticDhcpLease>> {
-        val data = fetchOid("static_dhcp") ?: return DriverResult.Success(emptyList())
+        val data = fetchOid("static_dhcp") ?: return DriverResult.Error("تعذرت قراءة عناوين IP الثابتة من الراوتر.")
         val arr = extractArray(data)
         val out = mutableListOf<StaticDhcpLease>()
         for (i in 0 until arr.length()) {
@@ -2679,16 +2922,21 @@ class ZyxelVmg3625Driver(
 
     override suspend fun getFirewallConfig(): DriverResult<FirewallConfig> {
         val statusRoot = extractArray(fetchOid("status")).optJSONObject(0)
-        val fwStatus = statusRoot?.optJSONObject("FirewallInfo") ?: JSONObject()
+            ?: return DriverResult.Error("تعذرت قراءة حالة الجدار الناري من الراوتر — أعد المحاولة.")
+        val fwStatus = statusRoot.optJSONObject("FirewallInfo")
+            ?: return DriverResult.Error("الراوتر لم يرسل بيانات الجدار الناري (FirewallInfo).")
+        if (!fwStatus.has("Enable")) {
+            return DriverResult.Error("حالة تشغيل الجدار الناري غير متوفرة من الراوتر.")
+        }
         val qosData = fetchOid("qos")
         val qosObj = extractArray(qosData).optJSONObject(0) ?: JSONObject()
         return DriverResult.Success(
             FirewallConfig(
-                enabled = fwStatus.optBoolean("Enable", true),
+                enabled = fwStatus.optBoolean("Enable", false),
                 level = readString(fwStatus, "Config", "AdvancedLevel").ifBlank { "Medium" },
-                dosProtection = fwStatus.optBoolean("X_ZYXEL_Dos_Enable", true),
-                denyPingWan = fwStatus.optBoolean("X_ZYXEL_DenyPing", true),
-                ipv6Firewall = fwStatus.optBoolean("IPv6_Enable", true),
+                dosProtection = fwStatus.optBoolean("X_ZYXEL_Dos_Enable", false),
+                denyPingWan = fwStatus.optBoolean("X_ZYXEL_DenyPing", false),
+                ipv6Firewall = fwStatus.optBoolean("IPv6_Enable", false),
                 qosEnabled = qosObj.optBoolean("Enable", false)
             )
         )
@@ -2714,7 +2962,7 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun getParentalRules(): DriverResult<List<ParentalRule>> {
-        val data = fetchOid("paren_ctl") ?: return DriverResult.Success(emptyList())
+        val data = fetchOid("paren_ctl") ?: return DriverResult.Error("تعذرت قراءة قواعد الرقابة الأبوية من الراوتر.")
         val arr = extractArray(data)
         val out = mutableListOf<ParentalRule>()
         for (i in 0 until arr.length()) {
@@ -2769,7 +3017,7 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun getLocalDnsEntries(): DriverResult<List<LocalDnsEntry>> {
-        val data = fetchOid("dns") ?: return DriverResult.Success(emptyList())
+        val data = fetchOid("dns") ?: return DriverResult.Error("تعذرت قراءة سجلات DNS المحلية من الراوتر.")
         val arr = extractArray(data)
         val out = mutableListOf<LocalDnsEntry>()
         for (i in 0 until arr.length()) {
@@ -2886,30 +3134,69 @@ class ZyxelVmg3625Driver(
         }
     }
 
-    override suspend fun getRouterLogs(): DriverResult<List<String>> {
-        // Primary V550 system log endpoint (confirmed returning live syslog lines on VMG8623-T50B / VMG3625-T50B family)
-        val res = rawRequest(
-            "GET",
-            "/cgi-bin/LogResult?action=GET_LOG&oid=RDM_OID_LOG_CLASSIFY&iid=[1,0,0,0,0,0]",
-            verboseLog = false
-        )
-        if (res is DriverResult.Success) {
-            val arr = extractArray(res.data)
-            val lines = mutableListOf<String>()
-            for (i in 0 until arr.length()) {
-                val item = arr.opt(i) ?: continue
-                val str = when (item) {
-                    is String -> item.trim()
-                    is JSONObject -> item.toString()
-                    else -> item.toString().trim()
-                }
-                if (str.isNotBlank() && str != "{}") {
-                    lines.add(redactSecrets(str).take(260))
+    private fun formatRouterLogEntry(item: Any): String {
+        return when (item) {
+            is String -> item.trim()
+            is JSONObject -> {
+                val time = readString(item, "Time", "Date", "Timestamp", "time", "date")
+                val level = readString(item, "Level", "Severity", "Type", "level", "severity")
+                val cat = readString(item, "Category", "Module", "Facility", "category", "module")
+                val msg = readString(item, "Message", "Log", "Content", "Desc", "msg", "log", "description")
+                if (msg.isNotBlank()) {
+                    buildString {
+                        if (time.isNotBlank()) append("[$time] ")
+                        if (level.isNotBlank()) append("[$level] ")
+                        if (cat.isNotBlank()) append("$cat: ")
+                        append(msg)
+                    }.trim()
+                } else {
+                    item.toString()
                 }
             }
-            if (lines.isNotEmpty()) {
-                log("LogResult loaded ${lines.size} lines")
-                return DriverResult.Success(lines.takeLast(120).reversed())
+            else -> item.toString().trim()
+        }
+    }
+
+    override suspend fun getRouterLogs(): DriverResult<List<String>> {
+        // Exact endpoint extracted from live VMG3625-T50B V550ABTL0b2z app.js NON_DAL_CGI list,
+        // keeping legacy /cgi-bin/LogResult as fallback for sibling VMG8623-T50B builds.
+        val endpoints = listOf(
+            "/cgi-bin/Log?action=GET_LOG&oid=RDM_OID_LOG_CLASSIFY&iid=[1,0,0,0,0,0]",
+            "/cgi-bin/Log?action=GET_LOG&oid=RDM_OID_LOG_CLASSIFY&iid=[2,0,0,0,0,0]",
+            "/cgi-bin/LogResult?action=GET_LOG&oid=RDM_OID_LOG_CLASSIFY&iid=[1,0,0,0,0,0]"
+        )
+        for (ep in endpoints) {
+            val res = rawRequest("GET", ep, verboseLog = false)
+            if (res is DriverResult.Success) {
+                val arr = extractArray(res.data)
+                val lines = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.opt(i) ?: continue
+                    val str = formatRouterLogEntry(item)
+                    if (str.isNotBlank() && str != "{}" && !str.contains("ZCFG_INVALID_OBJECT")) {
+                        lines.add(redactSecrets(str).take(280))
+                    }
+                }
+                if (lines.isNotEmpty()) {
+                    log("Router logs loaded from $ep (${lines.size} lines)")
+                    return DriverResult.Success(lines.takeLast(160).reversed())
+                }
+            }
+            // Some builds return plain-text syslog lines instead of JSON
+            val rawText = fetchCgiRawText(ep)
+            if (!rawText.isNullOrBlank() && !rawText.contains("ZCFG_INVALID_OBJECT") && !rawText.trimStart().startsWith("<!DOCTYPE", true)) {
+                val trimmed = rawText.trim()
+                if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+                    val textLines = trimmed.lineSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .map { redactSecrets(it).take(280) }
+                        .toList()
+                    if (textLines.isNotEmpty()) {
+                        log("Router text logs loaded from $ep (${textLines.size} lines)")
+                        return DriverResult.Success(textLines.takeLast(160).reversed())
+                    }
+                }
             }
         }
 
@@ -2918,9 +3205,12 @@ class ZyxelVmg3625Driver(
         val out = mutableListOf<String>()
         for (i in 0 until arr.length()) {
             val item = arr.opt(i) ?: continue
-            out.add(redactSecrets(item.toString()).take(220))
+            val str = formatRouterLogEntry(item)
+            if (str.isNotBlank() && str != "{}") {
+                out.add(redactSecrets(str).take(240))
+            }
         }
-        return DriverResult.Success(out.ifEmpty { listOf("سجل الراوتر فارغ أو غير مفعّل في هذا الفيرموير.") })
+        return DriverResult.Success(out)
     }
 
     override suspend fun reboot(): DriverResult<Unit> {

@@ -20,6 +20,9 @@ import com.personal.netcontrol.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -38,6 +41,7 @@ data class AppUiState(
     val isConnected: Boolean = false,
     val overview: RouterOverview? = null,
     val devices: List<ConnectedDevice> = emptyList(),
+    val deviceHistory: List<ConnectedDevice> = emptyList(),
     val blockedMacs: List<String> = emptyList(),
     val deviceAliases: Map<String, String> = emptyMap(),
     val alertMacs: Set<String> = emptySet(),
@@ -64,6 +68,7 @@ data class AppUiState(
     val feedbackMessage: String? = null,
     val errorMessage: String? = null,
     val diagnosticLogs: List<String> = emptyList(),
+    val cardErrors: Map<String, String> = emptyMap(),
     // Tools state
     val speedTest: SpeedTestState = SpeedTestState(),
     val pingResult: PingResult? = null,
@@ -82,6 +87,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val store = SecureStore(application)
     private var driver: RouterDriver? = null
 
+    private var busyCount: Int = 0
+
+    private fun beginBusy() {
+        busyCount += 1
+        _uiState.update { it.copy(isBusy = true) }
+    }
+
+    private fun endBusy() {
+        busyCount = (busyCount - 1).coerceAtLeast(0)
+        _uiState.update { it.copy(isBusy = busyCount > 0) }
+    }
+
+    private fun errorCard(key: String, message: String) {
+        _uiState.update { it.copy(cardErrors = it.cardErrors + (key to message)) }
+    }
+
+    fun clearCardErrors() {
+        _uiState.update { it.copy(cardErrors = emptyMap()) }
+    }
+
     private val _uiState = MutableStateFlow(
         AppUiState(
             darkMode = store.isDarkMode(),
@@ -90,15 +115,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             glassBlurPercent = store.loadGlassBlurPercent(),
             highRefreshEnabled = store.isHighRefreshEnabled(),
             showFpsOverlay = store.isShowFpsOverlay(),
-            routers = store.loadRouters(),
+            routers = store.loadRouters().map { it.copy(password = "") },
             deviceAliases = store.loadDeviceAliases(),
             alertMacs = store.loadAlertMacs(),
-            quotaGb = store.loadQuotaGb(),
-            wifiSignal = runCatching { NetworkTools.getWifiSignalInfo(application) }.getOrNull(),
-            phoneUsage = runCatching { NetworkTools.getPhoneMonthlyUsage(application) }.getOrDefault(PhoneUsageStats())
+            quotaGb = store.loadQuotaGb()
         )
     )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
+
+    init {
+        store.lastLoadWarning?.let { warn ->
+            _uiState.update { it.copy(errorMessage = warn) }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val sig = runCatching { NetworkTools.getWifiSignalInfo(getApplication()) }.getOrNull()
+            val usage = runCatching { NetworkTools.getPhoneMonthlyUsage(getApplication()) }
+                .getOrDefault(PhoneUsageStats())
+            _uiState.update { it.copy(wifiSignal = sig, phoneUsage = usage) }
+        }
+    }
 
     fun toggleDarkMode() {
         val nextDark = !_uiState.value.darkMode
@@ -149,10 +184,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val idx = current.indexOfFirst { it.id == profile.id }
         if (idx >= 0) current[idx] = profile else current.add(profile)
         store.saveRouters(current)
+        val safeList = current.map { it.copy(password = "") }
+        val safeProfile = profile.copy(password = "")
         _uiState.update {
             it.copy(
-                routers = current,
-                activeRouter = if (it.activeRouter?.id == profile.id) profile else it.activeRouter,
+                routers = safeList,
+                activeRouter = if (it.activeRouter?.id == profile.id) safeProfile else it.activeRouter,
                 feedbackMessage = "تم حفظ الراوتر بنجاح"
             )
         }
@@ -175,62 +212,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importRoutersJson(json: String) {
         runCatching {
-            val imported = store.importRoutersJson(json)
+            val parsed = store.importRoutersJson(json)
+            val imported = parsed.routers
             if (imported.isEmpty()) error("الملف لا يحتوي على راوترات")
-            val merged = (_uiState.value.routers + imported).distinctBy { it.id }
+            val existingIds = _uiState.value.routers.map { it.id }.toSet()
+            val added = imported.filterNot { it.id in existingIds }
+            val skipped = imported.size - added.size
+            val merged = _uiState.value.routers + added
             store.saveRouters(merged)
-            _uiState.update { it.copy(routers = merged, feedbackMessage = "تم استيراد ${imported.size} راوتر") }
+            val safeMerged = merged.map { it.copy(password = "") }
+            val needsPass = parsed.needsPasswordCount
+            val passNote = if (needsPass > 0) " — $needsPass راوتر يحتاج إعادة إدخال كلمة المرور." else ""
+            val skipNote = if (skipped > 0) " (تم تخطي $skipped مكرر بنفس المعرف)" else ""
+            _uiState.update {
+                it.copy(
+                    routers = safeMerged,
+                    feedbackMessage = "تم استيراد ${added.size} راوتر$skipNote$passNote"
+                )
+            }
         }.onFailure {
             _uiState.update { st -> st.copy(errorMessage = "صيغة البيانات غير صالحة للاستيراد") }
         }
     }
 
     fun connectToRouter(profile: RouterProfile, onSuccess: () -> Unit) {
-        if (profile.modelType.isFullZyxelApi && profile.password.isBlank()) {
+        val full = store.routerWithPassword(profile.id) ?: profile
+        if (full.modelType.isFullZyxelApi && full.password.isBlank()) {
             _uiState.update { it.copy(errorMessage = "يرجى تعديل الراوتر وإدخال كلمة مرور الدخول أولاً (أو جرّب وضع التجربة).") }
             return
         }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             _uiState.update {
                 it.copy(
                     isConnecting = true,
-                    activeRouter = profile,
+                    activeRouter = profile.copy(password = ""),
                     connectionStage = "جاري الاتصال بالراوتر...",
                     errorMessage = null
                 )
             }
-            val newDriver: RouterDriver = when (profile.modelType) {
+            val newDriver: RouterDriver = when (full.modelType) {
                 RouterModelType.DEMO -> DemoRouterDriver()
                 RouterModelType.ZYXEL_VMG3625_T50B,
                 RouterModelType.ZYXEL_GPON_PMG,
-                RouterModelType.ZYXEL_GPON_PX -> ZyxelVmg3625Driver(profile, store)
+                RouterModelType.ZYXEL_GPON_PX -> ZyxelVmg3625Driver(full, store)
                 RouterModelType.HUAWEI_GPON_HG_EG,
                 RouterModelType.HUAWEI_GPON_WIFI6,
                 RouterModelType.HUAWEI_DG8045,
-                RouterModelType.HUAWEI_HG630_DG8045 -> HuaweiRouterDriver(profile)
+                RouterModelType.HUAWEI_HG630_DG8045 -> HuaweiRouterDriver(full)
                 RouterModelType.ZTE_GPON_F6XX,
                 RouterModelType.ZTE_GPON_F673_H,
-                RouterModelType.ZTE_H168N_H188A -> ZteRouterDriver(profile)
-                RouterModelType.TPLINK_GPON -> TpLinkRouterDriver(profile)
-                RouterModelType.FIBERHOME_GPON -> FiberHomeRouterDriver(profile)
-                RouterModelType.NOKIA_GPON -> NokiaRouterDriver(profile)
-                RouterModelType.GENERIC_GPON_WEB -> GenericGponDriver(profile)
+                RouterModelType.ZTE_H168N_H188A -> ZteRouterDriver(full)
+                RouterModelType.TPLINK_GPON -> TpLinkRouterDriver(full)
+                RouterModelType.FIBERHOME_GPON -> FiberHomeRouterDriver(full)
+                RouterModelType.NOKIA_GPON -> NokiaRouterDriver(full)
+                RouterModelType.GENERIC_GPON_WEB -> GenericGponDriver(full)
             }
             driver = newDriver
             _uiState.update { it.copy(connectionStage = "جاري تسجيل الدخول...") }
 
             when (val res = newDriver.connectAndLogin()) {
                 is DriverResult.Success -> {
-                    val updatedProfile = profile.copy(lastConnectedMillis = System.currentTimeMillis())
-                    val updatedList = _uiState.value.routers.map { if (it.id == updatedProfile.id) updatedProfile else it }
-                    store.saveRouters(updatedList)
+                    val updatedProfile = full.copy(lastConnectedMillis = System.currentTimeMillis())
+                    val safeUpdated = updatedProfile.copy(password = "")
+                    val updatedList = _uiState.value.routers.map { if (it.id == updatedProfile.id) safeUpdated else it }
+                    store.saveRouters(_uiState.value.routers.map { if (it.id == updatedProfile.id) updatedProfile else it })
                     _uiState.update {
                         it.copy(
                             routers = updatedList,
-                            activeRouter = updatedProfile,
+                            activeRouter = safeUpdated,
                             isConnecting = false,
                             isConnected = true,
                             overview = res.data,
+                            deviceHistory = store.loadDeviceHistory(updatedProfile.id),
                             diagnosticLogs = newDriver.diagnosticLog,
                             connectionStage = ""
                         )
@@ -288,75 +341,123 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAllRouterData() {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
-            val ov = (d.getOverview() as? DriverResult.Success)?.data
-            val devs = (d.getConnectedDevices() as? DriverResult.Success)?.data
-            val blk = (d.getBlockedMacs() as? DriverResult.Success)?.data
-            val w24 = (d.getWifiConfig("2.4GHz") as? DriverResult.Success)?.data
-            val w5 = (d.getWifiConfig("5GHz") as? DriverResult.Success)?.data
-            val dsl = (d.getDslLineInfo() as? DriverResult.Success)?.data
-            val dns = (d.getDnsConfig() as? DriverResult.Success)?.data
-            val pppoe = (d.getPppoeConfig() as? DriverResult.Success)?.data
-            _uiState.update {
-                it.copy(
-                    isBusy = false,
-                    overview = ov ?: it.overview,
-                    devices = devs ?: it.devices,
-                    blockedMacs = blk ?: it.blockedMacs,
-                    wifi24 = w24 ?: it.wifi24,
-                    wifi5 = w5 ?: it.wifi5,
-                    dslInfo = dsl ?: it.dslInfo,
-                    dnsConfig = dns ?: it.dnsConfig,
-                    pppoeConfig = pppoe ?: it.pppoeConfig,
-                    diagnosticLogs = d.diagnosticLog
-                )
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
+            _uiState.update { it.copy(cardErrors = emptyMap()) }
+            val routerId = _uiState.value.activeRouter?.id.orEmpty()
+            coroutineScope {
+                val ovA = async { d.getOverview() }
+                val devA = async { d.getConnectedDevices() }
+                val blkA = async { d.getBlockedMacs() }
+                val w24A = async { d.getWifiConfig("2.4GHz") }
+                val w5A = async { d.getWifiConfig("5GHz") }
+                val dslA = async { d.getDslLineInfo() }
+                val dnsA = async { d.getDnsConfig() }
+                val pppA = async { d.getPppoeConfig() }
+
+                when (val r = ovA.await()) {
+                    is DriverResult.Success -> _uiState.update { it.copy(overview = r.data) }
+                    is DriverResult.Error -> errorCard("overview", r.message)
+                }
+                when (val r = devA.await()) {
+                    is DriverResult.Success -> {
+                        val mergedHistory = if (routerId.isNotBlank()) store.mergeDeviceHistory(routerId, r.data) else null
+                        _uiState.update { it.copy(devices = r.data, deviceHistory = mergedHistory ?: it.deviceHistory) }
+                    }
+                    is DriverResult.Error -> errorCard("devices", r.message)
+                }
+                when (val r = blkA.await()) {
+                    is DriverResult.Success -> _uiState.update { it.copy(blockedMacs = r.data) }
+                    is DriverResult.Error -> errorCard("blocked", r.message)
+                }
+                when (val r = w24A.await()) {
+                    is DriverResult.Success -> _uiState.update { it.copy(wifi24 = r.data) }
+                    is DriverResult.Error -> errorCard("wifi24", r.message)
+                }
+                when (val r = w5A.await()) {
+                    is DriverResult.Success -> _uiState.update { it.copy(wifi5 = r.data) }
+                    is DriverResult.Error -> errorCard("wifi5", r.message)
+                }
+                when (val r = dslA.await()) {
+                    is DriverResult.Success -> _uiState.update { it.copy(dslInfo = r.data) }
+                    is DriverResult.Error -> errorCard("dsl", r.message)
+                }
+                when (val r = dnsA.await()) {
+                    is DriverResult.Success -> _uiState.update { it.copy(dnsConfig = r.data) }
+                    is DriverResult.Error -> errorCard("dns", r.message)
+                }
+                when (val r = pppA.await()) {
+                    is DriverResult.Success -> _uiState.update { it.copy(pppoeConfig = r.data) }
+                    is DriverResult.Error -> errorCard("pppoe", r.message)
+                }
             }
+            _uiState.update { it.copy(diagnosticLogs = d.diagnosticLog) }
+            endBusy()
         }
     }
 
     fun refreshDevices() {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             val devs = d.getConnectedDevices()
             val blk = d.getBlockedMacs()
+            val loadedDevs = (devs as? DriverResult.Success)?.data
+            val routerId = _uiState.value.activeRouter?.id.orEmpty()
+            val mergedHistory = if (loadedDevs != null && routerId.isNotBlank()) {
+                store.mergeDeviceHistory(routerId, loadedDevs)
+            } else null
             _uiState.update { st ->
                 st.copy(
-                    isBusy = false,
-                    devices = (devs as? DriverResult.Success)?.data ?: st.devices,
+                    devices = loadedDevs ?: st.devices,
+                    deviceHistory = mergedHistory ?: st.deviceHistory,
                     blockedMacs = (blk as? DriverResult.Success)?.data ?: st.blockedMacs,
                     diagnosticLogs = d.diagnosticLog
                 )
             }
+            endBusy()
+        }
+    }
+
+    fun forgetDevice(mac: String) {
+        val routerId = _uiState.value.activeRouter?.id.orEmpty()
+        if (routerId.isBlank()) return
+        val next = store.forgetDeviceHistory(routerId, mac)
+        _uiState.update {
+            it.copy(
+                deviceHistory = next,
+                feedbackMessage = "تم إزالة الجهاز من السجل"
+            )
         }
     }
 
     fun blockDevice(mac: String) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.blockMac(mac)) {
                 is DriverResult.Success -> {
                     _uiState.update { it.copy(feedbackMessage = "تم حظر الجهاز ($mac)") }
                     refreshDevices()
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun unblockDevice(mac: String) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.unblockMac(mac)) {
                 is DriverResult.Success -> {
                     _uiState.update { it.copy(feedbackMessage = "تم فك الحظر عن ($mac)") }
                     refreshDevices()
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
@@ -382,36 +483,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateWifi(config: WifiBandConfig) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.updateWifiConfig(config)) {
                 is DriverResult.Success -> {
-                    val verified = (d.getWifiConfig(config.band) as? DriverResult.Success)?.data ?: config
-                    val reqClean = config.channel.trim()
-                    val reqAuto = reqClean.isBlank() || reqClean.startsWith("Auto", ignoreCase = true)
-                    val reqNum = if (reqAuto) null else Regex("\\d+").find(reqClean)?.value
-                    val gotAuto = verified.channel.startsWith("Auto", ignoreCase = true)
-                    val gotNum = Regex("\\d+").find(verified.channel)?.value
-                    val channelMatched = if (reqAuto) gotAuto else (reqNum == null || gotNum == reqNum)
-                    _uiState.update {
-                        it.copy(
-                            isBusy = false,
-                            wifi24 = if (config.band.startsWith("2")) verified else it.wifi24,
-                            wifi5 = if (config.band.startsWith("5")) verified else it.wifi5,
-                            feedbackMessage = if (channelMatched) {
-                                "تم حفظ إعدادات ${config.band} على الراوتر (القناة: ${verified.channel})"
-                            } else null,
-                            errorMessage = if (!channelMatched) {
-                                "الراوتر لم يطبّق القناة $reqClean (ما زالت: ${verified.channel})"
-                            } else null,
-                            diagnosticLogs = d.diagnosticLog
-                        )
+                    when (val re = d.getWifiConfig(config.band)) {
+                        is DriverResult.Success -> {
+                            val verified = re.data
+                            val reqClean = config.channel.trim()
+                            val reqAuto = reqClean.isBlank() || reqClean.startsWith("Auto", ignoreCase = true)
+                            val reqNum = if (reqAuto) null else Regex("\\d+").find(reqClean)?.value
+                            val gotAuto = verified.channel.startsWith("Auto", ignoreCase = true)
+                            val gotNum = Regex("\\d+").find(verified.channel)?.value
+                            val channelMatched = if (reqAuto) gotAuto else (reqNum == null || gotNum == reqNum)
+                            val passMatched = config.password.isBlank() || verified.password.isBlank() || verified.password == config.password
+                            _uiState.update {
+                                it.copy(
+                                    wifi24 = if (config.band.startsWith("2")) verified else it.wifi24,
+                                    wifi5 = if (config.band.startsWith("5")) verified else it.wifi5,
+                                    feedbackMessage = if (channelMatched && passMatched) {
+                                        "تم حفظ إعدادات ${config.band} على الراوتر (القناة: ${verified.channel})"
+                                    } else null,
+                                    errorMessage = when {
+                                        !channelMatched -> "الراوتر لم يطبّق القناة $reqClean (ما زالت: ${verified.channel})"
+                                        !passMatched -> "الراوتر لم يطبّق كلمة مرور الواي فاي الجديدة — الباسورد القديم لا يزال فعّالاً."
+                                        else -> null
+                                    },
+                                    diagnosticLogs = d.diagnosticLog
+                                )
+                            }
+                        }
+                        is DriverResult.Error -> _uiState.update {
+                            it.copy(
+                                feedbackMessage = null,
+                                errorMessage = "تم إرسال التعديل للراوتر لكن تعذرت إعادة قراءة الإعدادات للتأكد: ${re.message}",
+                                diagnosticLogs = d.diagnosticLog
+                            )
+                        }
                     }
                 }
                 is DriverResult.Error -> _uiState.update {
-                    it.copy(isBusy = false, errorMessage = r.message, diagnosticLogs = d.diagnosticLog)
+                    it.copy(errorMessage = r.message, diagnosticLogs = d.diagnosticLog)
                 }
             }
+            endBusy()
         }
     }
 
@@ -424,43 +539,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshDslInfo() {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.getDslLineInfo()) {
-                is DriverResult.Success -> _uiState.update { it.copy(isBusy = false, dslInfo = r.data) }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Success -> _uiState.update { it.copy(dslInfo = r.data) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun applyDns(dns: DnsConfig) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.updateDnsConfig(dns)) {
                 is DriverResult.Success -> _uiState.update {
                     it.copy(
-                        isBusy = false,
                         dnsConfig = dns,
                         feedbackMessage = "تم تطبيق DNS (${dns.primary})",
                         diagnosticLogs = d.diagnosticLog
                     )
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun savePppoe(config: PppoeConfig) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.updatePppoeConfig(config)) {
                 is DriverResult.Success -> _uiState.update {
-                    it.copy(isBusy = false, pppoeConfig = config, feedbackMessage = "تم تحديث إعدادات PPPoE")
+                    it.copy(pppoeConfig = config, feedbackMessage = "تم تحديث إعدادات PPPoE")
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
@@ -468,316 +585,338 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadGuestWifis() {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             val r = d.getGuestWifiConfigs()
             _uiState.update { st ->
-                st.copy(isBusy = false, guestWifis = (r as? DriverResult.Success)?.data ?: st.guestWifis)
+                st.copy(guestWifis = (r as? DriverResult.Success)?.data ?: st.guestWifis)
             }
+            endBusy()
         }
     }
 
     fun saveGuestWifi(config: GuestWifiConfig) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.updateGuestWifiConfig(config)) {
                 is DriverResult.Success -> {
                     _uiState.update { it.copy(feedbackMessage = "تم تحديث شبكة الضيوف (${config.ssid})") }
                     loadGuestWifis()
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun loadDdns() {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             val r = d.getDdnsConfig()
             _uiState.update { st ->
-                st.copy(isBusy = false, ddnsConfig = (r as? DriverResult.Success)?.data ?: st.ddnsConfig)
+                st.copy(ddnsConfig = (r as? DriverResult.Success)?.data ?: st.ddnsConfig)
             }
+            endBusy()
         }
     }
 
     fun saveDdns(config: DdnsConfig) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.updateDdnsConfig(config)) {
                 is DriverResult.Success -> _uiState.update {
                     it.copy(
-                        isBusy = false,
                         ddnsConfig = config.copy(status = if (config.enabled) "مفعّل وتم الحفظ" else "غير مفعّل"),
                         feedbackMessage = "تم حفظ إعدادات DDNS بنجاح"
                     )
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun loadNatRules() {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             val r = d.getPortForwardRules()
             _uiState.update { st ->
-                st.copy(isBusy = false, natRules = (r as? DriverResult.Success)?.data ?: st.natRules)
+                st.copy(natRules = (r as? DriverResult.Success)?.data ?: st.natRules)
             }
+            endBusy()
         }
     }
 
     fun addNatRule(rule: PortForwardRule) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.addPortForwardRule(rule)) {
                 is DriverResult.Success -> {
                     _uiState.update { it.copy(feedbackMessage = "تمت إضافة قاعدة فتح المنفذ") }
                     loadNatRules()
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun deleteNatRule(index: Int) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.deletePortForwardRule(index)) {
                 is DriverResult.Success -> {
                     _uiState.update { it.copy(feedbackMessage = "تم حذف القاعدة") }
                     loadNatRules()
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun loadLanDhcp() {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             val cfg = d.getLanDhcpConfig()
             val leases = d.getStaticDhcpLeases()
             _uiState.update { st ->
                 st.copy(
-                    isBusy = false,
                     lanDhcpConfig = (cfg as? DriverResult.Success)?.data ?: st.lanDhcpConfig,
                     staticLeases = (leases as? DriverResult.Success)?.data ?: st.staticLeases
                 )
             }
+            endBusy()
         }
     }
 
     fun saveLanDhcp(config: LanDhcpConfig) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.updateLanDhcpConfig(config)) {
                 is DriverResult.Success -> _uiState.update {
-                    it.copy(isBusy = false, lanDhcpConfig = config, feedbackMessage = "تم حفظ إعدادات LAN / DHCP")
+                    it.copy(lanDhcpConfig = config, feedbackMessage = "تم حفظ إعدادات LAN / DHCP")
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun addStaticLease(lease: StaticDhcpLease) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.addStaticDhcpLease(lease)) {
                 is DriverResult.Success -> {
                     _uiState.update { it.copy(feedbackMessage = "تم تثبيت الـ IP بنجاح") }
                     loadLanDhcp()
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun deleteStaticLease(index: Int) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.deleteStaticDhcpLease(index)) {
                 is DriverResult.Success -> {
                     _uiState.update { it.copy(feedbackMessage = "تم حذف الـ IP الثابت") }
                     loadLanDhcp()
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun loadFirewall() {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             val r = d.getFirewallConfig()
             _uiState.update { st ->
-                st.copy(isBusy = false, firewallConfig = (r as? DriverResult.Success)?.data ?: st.firewallConfig)
+                st.copy(firewallConfig = (r as? DriverResult.Success)?.data ?: st.firewallConfig)
             }
+            endBusy()
         }
     }
 
     fun saveFirewall(config: FirewallConfig) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.updateFirewallConfig(config)) {
                 is DriverResult.Success -> _uiState.update {
-                    it.copy(isBusy = false, firewallConfig = config, feedbackMessage = "تم حفظ إعدادات الجدار الناري وQoS")
+                    it.copy(firewallConfig = config, feedbackMessage = "تم حفظ إعدادات الجدار الناري وQoS")
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun loadParental() {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             val r = d.getParentalRules()
             _uiState.update { st ->
-                st.copy(isBusy = false, parentalRules = (r as? DriverResult.Success)?.data ?: st.parentalRules)
+                st.copy(parentalRules = (r as? DriverResult.Success)?.data ?: st.parentalRules)
             }
+            endBusy()
         }
     }
 
     fun addParental(rule: ParentalRule) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.addParentalRule(rule)) {
                 is DriverResult.Success -> {
                     _uiState.update { it.copy(feedbackMessage = "تمت إضافة قاعدة الرقابة الأبوية") }
                     loadParental()
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun deleteParental(index: Int) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.deleteParentalRule(index)) {
                 is DriverResult.Success -> {
                     _uiState.update { it.copy(feedbackMessage = "تم حذف القاعدة") }
                     loadParental()
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun loadLocalDns() {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             val r = d.getLocalDnsEntries()
             _uiState.update { st ->
-                st.copy(isBusy = false, localDnsEntries = (r as? DriverResult.Success)?.data ?: st.localDnsEntries)
+                st.copy(localDnsEntries = (r as? DriverResult.Success)?.data ?: st.localDnsEntries)
             }
+            endBusy()
         }
     }
 
     fun addLocalDns(entry: LocalDnsEntry) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.addLocalDnsEntry(entry)) {
                 is DriverResult.Success -> {
                     _uiState.update { it.copy(feedbackMessage = "تمت إضافة سجل DNS محلي") }
                     loadLocalDns()
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun deleteLocalDns(index: Int) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.deleteLocalDnsEntry(index)) {
                 is DriverResult.Success -> {
                     _uiState.update { it.copy(feedbackMessage = "تم حذف السجل") }
                     loadLocalDns()
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun loadSystemInfoAndLogs() {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             val t = d.getSystemTimeConfig()
             val m = d.getManagementServices()
             val l = d.getRouterLogs()
             _uiState.update { st ->
                 st.copy(
-                    isBusy = false,
                     systemTimeConfig = (t as? DriverResult.Success)?.data ?: st.systemTimeConfig,
                     mgmtServices = (m as? DriverResult.Success)?.data ?: st.mgmtServices,
                     routerLogs = (l as? DriverResult.Success)?.data ?: st.routerLogs
                 )
             }
+            endBusy()
         }
     }
 
     fun saveSystemTime(config: SystemTimeConfig) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.updateSystemTimeConfig(config)) {
                 is DriverResult.Success -> _uiState.update {
-                    it.copy(isBusy = false, systemTimeConfig = config, feedbackMessage = "تم تحديث إعدادات الوقت وNTP")
+                    it.copy(systemTimeConfig = config, feedbackMessage = "تم تحديث إعدادات الوقت وNTP")
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun rebootRouter() {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.reboot()) {
                 is DriverResult.Success -> _uiState.update {
-                    it.copy(isBusy = false, feedbackMessage = "تم إرسال أمر إعادة تشغيل الراوتر")
+                    it.copy(feedbackMessage = "تم إرسال أمر إعادة تشغيل الراوتر")
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun factoryResetRouter() {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.factoryReset()) {
                 is DriverResult.Success -> _uiState.update {
-                    it.copy(isBusy = false, feedbackMessage = "تم إرسال أمر إعادة ضبط المصنع")
+                    it.copy(feedbackMessage = "تم إرسال أمر إعادة ضبط المصنع")
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(isBusy = false, errorMessage = r.message) }
+                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            endBusy()
         }
     }
 
     fun refreshPhoneUsage() {
-        val stats = runCatching { NetworkTools.getPhoneMonthlyUsage(getApplication()) }
-            .getOrDefault(PhoneUsageStats())
-        _uiState.update { it.copy(phoneUsage = stats) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val stats = runCatching { NetworkTools.getPhoneMonthlyUsage(getApplication()) }
+                .getOrDefault(PhoneUsageStats())
+            _uiState.update { it.copy(phoneUsage = stats) }
+        }
     }
 
     fun updateQuotaGb(gb: Double) {
@@ -786,8 +925,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshWifiSignal() {
-        val sig = runCatching { NetworkTools.getWifiSignalInfo(getApplication()) }.getOrNull()
-        _uiState.update { it.copy(wifiSignal = sig) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val sig = runCatching { NetworkTools.getWifiSignalInfo(getApplication()) }.getOrNull()
+            _uiState.update { it.copy(wifiSignal = sig) }
+        }
     }
 
     fun runPing(host: String) {
@@ -807,9 +948,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun runLanScan() {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             val gw = NetworkTools.detectGatewayIp(app)
+            if (gw.isNullOrBlank()) {
+                _uiState.update {
+                    it.copy(
+                        isScanningLan = false,
+                        errorMessage = "تعذر معرفة عنوان الراوتر (البوابة) من الشبكة الحالية. تأكد إنك متصل بواي فاي الراوتر."
+                    )
+                }
+                return@launch
+            }
             val phoneIp = NetworkTools.getWifiSignalInfo(app).localIp
             _uiState.update { it.copy(isScanningLan = true, lanHosts = emptyList()) }
 
@@ -851,7 +1001,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 st.copy(
                     isScanningLan = false,
                     lanHosts = enriched,
-                    devices = latestDevices
+                    devices = latestDevices,
+                    errorMessage = if (enriched.isEmpty()) "انتهى الفحص ولم يرد أي جهاز على هذه الشبكة — جرّب إيقاف وإعادة تشغيل الواي فاي." else st.errorMessage
                 )
             }
         }
@@ -903,13 +1054,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveHttpsRemoteAccess(enabled: Boolean, port: Int) {
         val d = driver ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            beginBusy()
             when (val r = d.updateHttpsRemoteAccess(enabled, port)) {
                 is DriverResult.Success -> {
                     _uiState.update {
                         it.copy(
-                            isBusy = false,
                             mgmtServices = it.mgmtServices.copy(httpsWan = enabled, httpsPort = port),
                             feedbackMessage = if (enabled) "تم تفعيل HTTPS WAN على بورت $port" else "تم إغلاق الوصول الخارجي HTTPS WAN",
                             diagnosticLogs = d.diagnosticLog
@@ -918,9 +1068,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     loadSystemInfoAndLogs()
                 }
                 is DriverResult.Error -> _uiState.update {
-                    it.copy(isBusy = false, errorMessage = r.message, diagnosticLogs = d.diagnosticLog)
+                    it.copy(errorMessage = r.message, diagnosticLogs = d.diagnosticLog)
                 }
             }
+            endBusy()
         }
     }
 }

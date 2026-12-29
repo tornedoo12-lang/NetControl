@@ -344,7 +344,18 @@ data class ConnectedDevice(
     val connectionType: DeviceConnectionType = DeviceConnectionType.WIFI_24,
     val isActive: Boolean = true,
     val isBlocked: Boolean = false,
-    val signalDbm: Int? = null
+    val signalDbm: Int? = null,
+    val deviceTypeLabel: String = "",
+    val vendorClassId: String = "",
+    val signalBars: Int? = null,
+    val snrDb: Int? = null,
+    val phyRateMbps: Int? = null,
+    val bytesRx: Long = 0L,
+    val bytesTx: Long = 0L,
+    val leaseRemainingSec: Int? = null,
+    val addressSource: String = "",
+    val isGuestWifi: Boolean = false,
+    val lastSeenMillis: Long = 0L
 )
 
 data class WifiBandConfig(
@@ -406,7 +417,8 @@ data class DslLineInfo(
     val outputPowerUpDbm: Double = 0.0,
     val capacityPercentDown: Int = 0,
     val capacityPercentUp: Int = 0,
-    val annexMode: String = ""
+    val annexMode: String = "",
+    val rateUnitNote: String = ""
 )
 
 data class DnsConfig(

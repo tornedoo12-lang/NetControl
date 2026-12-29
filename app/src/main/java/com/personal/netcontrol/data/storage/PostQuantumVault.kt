@@ -37,6 +37,11 @@ class PostQuantumVault(
     @Volatile
     private var cachedKeyPair: Pair<MLKEMPublicKeyParameters, MLKEMPrivateKeyParameters>? = null
 
+    /**
+     * Fingerprint of the active ML-KEM public key — changes only if a fresh keypair is generated.
+     */
+    fun keyEpoch(): String = (prefs.getString(PREF_PUB_KEY, "") ?: "").takeLast(16)
+
     private fun getOrCreateKeyPair(): Pair<MLKEMPublicKeyParameters, MLKEMPrivateKeyParameters> {
         cachedKeyPair?.let { return it }
         synchronized(this) {
@@ -60,6 +65,8 @@ class PostQuantumVault(
                     cachedKeyPair = loaded
                     return loaded
                 }
+                // A stored keypair exists but cannot be unwrapped — never overwrite it silently!
+                throw IllegalStateException("vault_key_unavailable")
             }
 
             // Generate a fresh ML-KEM-768 (FIPS 203, NIST Level 3) key pair

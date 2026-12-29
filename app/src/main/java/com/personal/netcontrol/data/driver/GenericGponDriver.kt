@@ -111,7 +111,15 @@ class GenericGponDriver(
     override suspend fun unblockMac(mac: String): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
 
     override suspend fun getWifiConfig(band: String): DriverResult<WifiBandConfig> =
-        DriverResult.Success(WifiBandConfig(band = band, enabled = true, ssid = "راجع صفحة الراوتر الذكية"))
+        DriverResult.Success(
+            WifiBandConfig(
+                band = band,
+                enabled = false,
+                ssid = "",
+                channel = "-",
+                standard = "-"
+            )
+        )
 
     override suspend fun updateWifiConfig(config: WifiBandConfig): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
     override suspend fun getGuestWifiConfigs(): DriverResult<List<GuestWifiConfig>> = DriverResult.Success(emptyList())
@@ -121,9 +129,9 @@ class GenericGponDriver(
         DslLineInfo(
             status = if (reachable) "متاح (HTTP $lastHttpCode)" else "غير متصل",
             modulation = if (profile.modelType.isGpon) "GPON / Fiber ONT ($detectedVendor)" else detectedVendor,
-            uptime = "متاح عبر صفحة الراوتر الذكية",
-            qualityPercent = if (reachable) 100 else 0,
-            qualityLabel = if (reachable) "متاح" else "غير متاح",
+            uptime = "غير مقروء عبر API",
+            qualityPercent = 0,
+            qualityLabel = "غير مقروء عبر API",
             annexMode = if (profile.modelType.isGpon) "GPON" else "Smart Web"
         )
     )

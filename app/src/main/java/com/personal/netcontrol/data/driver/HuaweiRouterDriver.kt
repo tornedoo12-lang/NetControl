@@ -93,8 +93,8 @@ class HuaweiRouterDriver(profile: RouterProfile) : BaseVendorRouterDriver(profil
         }
 
         if (profile.password.isBlank()) {
-            log("No password saved — ready for Smart WebView")
-            return DriverResult.Success(buildBaseOverview())
+            log("No password saved — refusing to report connected")
+            return DriverResult.Error("يرجى إدخال كلمة مرور الدخول للراوتر أولاً — بدون تسجيل دخول ناجح لا يمكن عرض بيانات الراوتر.")
         }
 
         // Branch 1: Huawei HomeGW REST API (DG8045, HG630V2, HG633, DN8245V-56)
@@ -127,10 +127,12 @@ class HuaweiRouterDriver(profile: RouterProfile) : BaseVendorRouterDriver(profil
             }
         }
 
-        // Even if login format differs on customized ISP firmware, keep safe Smart WebView ready
-        refreshHomeGwData()
-        log("Huawei native login not accepted — keeping safe Smart WebView mode (zero lockout risk)")
-        return DriverResult.Success(buildBaseOverview())
+        // Login rejected in both branches — report honestly instead of fake "متصل"
+        log("Huawei native login rejected for user=${profile.username.ifBlank { "admin" }}")
+        return DriverResult.Error(
+            "الراوتر رفض اسم المستخدم أو كلمة المرور على ${profile.activeHost()}. " +
+                "راجع بيانات الدخول المكتوبة على ظهر الراوتر، أو افتح صفحة الراوتر الذكية لتسجيل الدخول مباشرة."
+        )
     }
 
     private fun extractCsrf(html: String) {
@@ -141,11 +143,25 @@ class HuaweiRouterDriver(profile: RouterProfile) : BaseVendorRouterDriver(profil
     }
 
     private fun updateCsrfFromJson(json: JSONObject?) {
-        val c = json?.optJSONObject("csrf") ?: return
-        val p = c.optString("csrf_param", "")
-        val t = c.optString("csrf_token", "")
+        if (json == null) return
+        val c = json.optJSONObject("csrf") ?: json.optJSONObject("Menu")?.optJSONObject("csrf")
+        val p = c?.optString("csrf_param", "").orEmpty()
+            .ifBlank { json.optString("csrf_param", "") }
+        val t = c?.optString("csrf_token", "").orEmpty()
+            .ifBlank { json.optString("csrf_token", "") }
         if (p.isNotBlank()) csrfParam = p
         if (t.isNotBlank()) csrfToken = t
+    }
+
+    private fun isHuaweiOkJson(json: JSONObject?): Boolean {
+        if (json == null) return false
+        val errReason = json.optString("ErrReason", "").trim()
+        if (errReason.equals("Success", ignoreCase = true)) return true
+        val errStr = json.optString("errorCategory", "").trim()
+        if (errStr.equals("ok", ignoreCase = true) || errStr == "0") return true
+        if (json.has("errorCategory") && json.optInt("errorCategory", -1) == 0) return true
+        if (json.has("err") && json.optInt("err", -1) == 0) return true
+        return json.optBoolean("ok", false)
     }
 
     private fun csrfJson(): JSONObject = JSONObject().apply {
@@ -183,6 +199,22 @@ class HuaweiRouterDriver(profile: RouterProfile) : BaseVendorRouterDriver(profil
         return bytesToHex(buf)
     }
 
+    private suspend fun requestLoginNonce(user: String, clientNonce: String): Pair<Int, JSONObject?> {
+        val resp = httpPostJson(
+            fullUrl("/api/system/user_login_nonce"),
+            JSONObject().apply {
+                put("csrf", csrfJson())
+                put("data", JSONObject().apply {
+                    put("username", user)
+                    put("firstnonce", clientNonce)
+                })
+            }
+        ) ?: return 0 to null
+        val json = if (resp.ok) parseJsonObj(resp.body) else null
+        updateCsrfFromJson(json)
+        return resp.code to json
+    }
+
     private suspend fun tryHomeGwLogin(rootHtml: String): Boolean {
         extractCsrf(rootHtml)
         if (csrfParam.isBlank() || csrfToken.isBlank()) {
@@ -192,19 +224,24 @@ class HuaweiRouterDriver(profile: RouterProfile) : BaseVendorRouterDriver(profil
         val pass = profile.password
         val clientNonce = randomHex(32)
 
-        // Step 1: Nonce request (safe — does NOT count as a failed password attempt)
-        val nonceResp = httpPostJson(
-            fullUrl("/api/system/user_login_nonce"),
-            JSONObject().apply {
-                put("csrf", csrfJson())
-                put("data", JSONObject().apply {
-                    put("username", user)
-                    put("firstnonce", clientNonce)
-                })
+        // Step 1: Nonce request (safe — does NOT count as a failed password attempt).
+        // Per HuaweiRouteReverseAPI, if response reports Menu.csrf_err, refresh CSRF and retry once.
+        var (nonceCode, nJson) = requestLoginNonce(user, clientNonce)
+        val hasCsrfErr = nJson?.optJSONObject("Menu")?.has("csrf_err") == true ||
+            nJson?.optString("errorCategory", "").equals("csrf_err", ignoreCase = true) ||
+            nJson?.optString("ErrReason", "")?.contains("csrf", ignoreCase = true) == true
+        if (hasCsrfErr) {
+            val prevParam = csrfParam
+            val prevToken = csrfToken
+            updateCsrfFromJson(nJson)
+            if (csrfParam != prevParam || csrfToken != prevToken) {
+                log("Huawei nonce csrf_err — refreshing CSRF token and retrying nonce once")
+                val retry = requestLoginNonce(user, clientNonce)
+                nonceCode = retry.first
+                nJson = retry.second
             }
-        )
+        }
 
-        val nJson = nonceResp?.takeIf { it.ok }?.let { parseJsonObj(it.body) }
         if (nJson != null) {
             updateCsrfFromJson(nJson)
             val dataObj = nJson.optJSONObject("data") ?: nJson
@@ -212,7 +249,7 @@ class HuaweiRouterDriver(profile: RouterProfile) : BaseVendorRouterDriver(profil
             val iterations = dataObj.optInt("iterations", nJson.optInt("iterations", 0))
             val serverNonce = dataObj.optString("servernonce", nJson.optString("servernonce", ""))
             val legacyNonce = dataObj.optString("nonce", nJson.optString("nonce", ""))
-            log("Huawei nonce HTTP ${nonceResp.code}: scram=${saltHex.isNotBlank() && iterations > 0 && serverNonce.isNotBlank()} legacy=${legacyNonce.isNotBlank()}")
+            log("Huawei nonce HTTP $nonceCode: scram=${saltHex.isNotBlank() && iterations > 0 && serverNonce.isNotBlank()} legacy=${legacyNonce.isNotBlank()}")
 
             // Variant A: RFC 5802 / Huawei SCRAM-SHA256 (user_login_proof)
             if (saltHex.isNotBlank() && iterations > 0 && serverNonce.isNotBlank()) {
@@ -238,9 +275,9 @@ class HuaweiRouterDriver(profile: RouterProfile) : BaseVendorRouterDriver(profil
                     ) ?: return@runCatching false
                     val pJson = parseJsonObj(proofResp.body)
                     updateCsrfFromJson(pJson)
-                    val err = pJson?.optInt("errorCategory", pJson.optInt("err", -1)) ?: -1
-                    log("Huawei SCRAM proof HTTP ${proofResp.code} err=$err")
-                    proofResp.ok && (err == 0 || (pJson != null && !pJson.has("errorCategory") && pJson.has("serversignature")))
+                    val ok = proofResp.ok && (isHuaweiOkJson(pJson) || (pJson != null && !pJson.has("errorCategory") && pJson.has("serversignature")))
+                    log("Huawei SCRAM proof HTTP ${proofResp.code} ok=$ok")
+                    ok
                 }.getOrDefault(false)
                 if (okScram) return true
             }
@@ -261,11 +298,9 @@ class HuaweiRouterDriver(profile: RouterProfile) : BaseVendorRouterDriver(profil
                 )
                 val lJson = loginResp?.let { parseJsonObj(it.body) }
                 updateCsrfFromJson(lJson)
-                val err = lJson?.optInt("errorCategory", -1) ?: -1
-                log("Huawei nonce login HTTP ${loginResp?.code ?: 0} err=$err")
-                if (loginResp?.ok == true && (err == 0 || lJson?.optBoolean("ok", false) == true)) {
-                    return true
-                }
+                val ok = loginResp?.ok == true && isHuaweiOkJson(lJson)
+                log("Huawei nonce login HTTP ${loginResp?.code ?: 0} ok=$ok")
+                if (ok) return true
                 return false
             }
         }
@@ -287,9 +322,10 @@ class HuaweiRouterDriver(profile: RouterProfile) : BaseVendorRouterDriver(profil
             )
             val lJson = loginResp?.let { parseJsonObj(it.body) }
             updateCsrfFromJson(lJson)
-            val err = lJson?.optString("errorCategory", "") ?: ""
-            log("Huawei DG8045 login HTTP ${loginResp?.code ?: 0} err=${err.ifBlank { "-" }}")
-            return loginResp?.ok == true && (err == "ok" || err == "0" || lJson?.optInt("errorCategory", -1) == 0)
+            val ok = loginResp?.ok == true && isHuaweiOkJson(lJson)
+            val err = lJson?.optString("errorCategory", lJson.optString("ErrReason", "")) ?: ""
+            log("Huawei DG8045 login HTTP ${loginResp?.code ?: 0} err=${err.ifBlank { "-" }} ok=$ok")
+            return ok
         }
         return false
     }
@@ -348,10 +384,10 @@ class HuaweiRouterDriver(profile: RouterProfile) : BaseVendorRouterDriver(profil
             val attnUp = obj.optDouble("UpstreamAttenuation", obj.optDouble("UpAttenuation", 0.0)).let { if (it > 100) it / 10.0 else it }
             val mod = obj.optString("ModulationType", obj.optString("Standard", obj.optString("LineStatus", "")))
             if (downKbps > 0 || upKbps > 0 || snrDown > 0) {
-                val downMbps = if (downKbps > 500) downKbps / 1000.0 else downKbps
-                val upMbps = if (upKbps > 500) upKbps / 1000.0 else upKbps
-                val maxDownMbps = if (maxDownKbps > 500) maxDownKbps / 1000.0 else maxDownKbps
-                val maxUpMbps = if (maxUpKbps > 500) maxUpKbps / 1000.0 else maxUpKbps
+                val downMbps = downKbps / 1000.0
+                val upMbps = upKbps / 1000.0
+                val maxDownMbps = maxDownKbps / 1000.0
+                val maxUpMbps = maxUpKbps / 1000.0
                 val qPct = when {
                     snrDown >= 15.0 -> 95
                     snrDown >= 10.0 -> 80
@@ -525,30 +561,43 @@ class HuaweiRouterDriver(profile: RouterProfile) : BaseVendorRouterDriver(profil
             log("Huawei GPON opticinfo: rx=$rx dBm")
         }
 
-        // Connected LAN devices (best-effort parse of JS object rows)
+        // Connected LAN devices: parse row-by-row so MAC and IP ALWAYS come from the same row
         httpGet(fullUrl("/html/bbsp/common/GetLanUserDevInfo.asp"))?.takeIf { it.ok }?.body?.let { body ->
-            val macMatches = Regex("((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})").findAll(body).map { it.value.uppercase() }.distinct().toList()
-            val ipMatches = Regex("\\b(192\\.168\\.\\d+\\.\\d+)\\b").findAll(body).map { it.value }.distinct().toList()
-            if (macMatches.isNotEmpty()) {
-                cachedDevices = macMatches.mapIndexed { idx, mac ->
+            val macRe = Regex("((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})")
+            val ipRe = Regex("\\b(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})\\b")
+            val rows = if (body.contains("<tr", ignoreCase = true)) {
+                body.split(Regex("<tr", RegexOption.IGNORE_CASE))
+            } else {
+                body.split("\n")
+            }
+            val devices = mutableListOf<ConnectedDevice>()
+            for (row in rows) {
+                val mac = macRe.find(row)?.value?.uppercase() ?: continue
+                val ip = ipRe.find(row)?.value.orEmpty()
+                if (devices.any { it.macAddress == mac }) continue
+                devices.add(
                     ConnectedDevice(
                         id = mac,
-                        hostName = "جهاز شبكة ${idx + 1}",
-                        ipAddress = ipMatches.getOrElse(idx) { "" },
+                        hostName = "جهاز شبكة ${devices.size + 1}",
+                        ipAddress = ip,
                         macAddress = mac,
                         connectionType = DeviceConnectionType.UNKNOWN,
                         isActive = true
                     )
-                }
+                )
+            }
+            if (devices.isNotEmpty()) {
+                cachedDevices = devices
                 log("Huawei GPON hosts parsed=${cachedDevices.size}")
             }
         }
     }
 
     override suspend fun getOverview(): DriverResult<RouterOverview> {
-        if (nativeAuthenticated) {
-            if (isHomeGwApi) refreshHomeGwData() else refreshGponOntData()
+        if (!nativeAuthenticated) {
+            return DriverResult.Error("غير مسجّل دخول على الراوتر. أعد إدخال كلمة المرور وحاول مجدداً.")
         }
+        if (isHomeGwApi) refreshHomeGwData() else refreshGponOntData()
         return DriverResult.Success(buildBaseOverview())
     }
 

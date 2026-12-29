@@ -2,7 +2,11 @@ package com.personal.netcontrol.data.driver
 
 import com.personal.netcontrol.data.model.RouterModelType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -19,8 +23,15 @@ data class DetectedRouter(
 
 object RouterAutoDetector {
 
+    private fun confidenceScore(label: String): Int = when {
+        label.contains("API مباشر") -> 3
+        label.contains("مكتشف بالتوقيع") -> 2
+        label.contains("مكتشف تلقائياً") -> 1
+        else -> 0
+    }
+
     /**
-     * Scans a specific host (testing both HTTPS and HTTP) or falls back through common GPON/VDSL gateways.
+     * Probes candidate gateways in parallel with a 15s total budget, returning the highest-confidence match.
      */
     suspend fun detectOnNetwork(
         preferredGateway: String,
@@ -34,12 +45,17 @@ object RouterAutoDetector {
         candidates.add("192.168.1.254")
         candidates.add("192.168.0.1")
 
-        for (candidate in candidates) {
-            if (candidate.isBlank()) continue
-            val detected = detectHost(candidate, allowSelfSignedRemote)
-            if (detected != null) return@withContext detected
-        }
-        null
+        val probes = withTimeoutOrNull(15_000L) {
+            coroutineScope {
+                candidates.filter { it.isNotBlank() }.map { candidate ->
+                    async {
+                        runCatching { detectHost(candidate, allowSelfSignedRemote) }.getOrNull()
+                    }
+                }.awaitAll().filterNotNull()
+            }
+        }.orEmpty()
+
+        probes.maxByOrNull { confidenceScore(it.confidenceLabel) }
     }
 
     suspend fun detectHost(
@@ -99,7 +115,7 @@ object RouterAutoDetector {
         val req = Request.Builder()
             .url("$baseUrl/api/system/deviceinfo")
             .get()
-            .header("User-Agent", "NetControl/2.42")
+            .header("User-Agent", "NetControl/2.50")
             .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@runCatching null
@@ -145,7 +161,7 @@ object RouterAutoDetector {
         val req = Request.Builder()
             .url("$baseUrl/getBasicInformation")
             .get()
-            .header("User-Agent", "NetControl/2.12")
+            .header("User-Agent", "NetControl/2.50")
             .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@runCatching null
@@ -181,7 +197,7 @@ object RouterAutoDetector {
         val req = Request.Builder()
             .url("$baseUrl/")
             .get()
-            .header("User-Agent", "NetControl/2.12")
+            .header("User-Agent", "NetControl/2.50")
             .build()
         client.newCall(req).execute().use { resp ->
             if (resp.code >= 500) return@runCatching null
@@ -194,20 +210,32 @@ object RouterAutoDetector {
                 ?.trim()
                 .orEmpty()
 
-            val sig = "$server $authHeader $title $body".lowercase()
+            // Match only headers, <title>, and <input name="..."> fields — never raw HTML body prose ("Content"/"Font")
+            val formFields = Regex("<input[^>]*name=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                .findAll(body)
+                .map { it.groupValues[1].lowercase() }
+                .distinct()
+                .joinToString(" ")
+
+            val sig = "$server $authHeader $title $formFields".lowercase()
+            val titleLower = title.lowercase()
             val exactModel = extractModelCode(title, body)
+            val hasOntWord = Regex("\\bont\\b").containsMatchIn(sig)
+            val hasGponWord = Regex("\\bgpon\\b").containsMatchIn(sig)
 
             val match: Pair<RouterModelType, String> = when {
                 // Zyxel HTML fallback (in case /getBasicInformation is restricted)
                 sig.contains("vmg3625") -> RouterModelType.ZYXEL_VMG3625_T50B to "Zyxel VMG3625-T50B"
-                sig.contains("pmg5617") || sig.contains("pmg5622") || sig.contains("pmg5317") -> RouterModelType.ZYXEL_GPON_PMG to (exactModel ?: "Zyxel PMG GPON")
-                sig.contains("px5301") || sig.contains("px3301") || sig.contains("dx5401") -> RouterModelType.ZYXEL_GPON_PX to (exactModel ?: "Zyxel PX GPON")
+                sig.contains("pmg5617") || sig.contains("pmg5622") || sig.contains("pmg5317") ->
+                    RouterModelType.ZYXEL_GPON_PMG to (exactModel ?: "Zyxel PMG GPON")
+                sig.contains("px5301") || sig.contains("px3301") || sig.contains("dx5401") ->
+                    RouterModelType.ZYXEL_GPON_PX to (exactModel ?: "Zyxel PX GPON")
 
                 // Huawei EchoLife DG8045 (single-band 2.4GHz VDSL2)
                 sig.contains("dg8045") ->
                     RouterModelType.HUAWEI_DG8045 to (exactModel ?: "Huawei EchoLife DG8045")
 
-                // Huawei GPON Wi-Fi 6 / HG / EG / VDSL (DN8245V-56 is SuperVector VDSL2, not GPON)
+                // Huawei GPON Wi-Fi 6 / HG / EG / VDSL
                 sig.contains("eg8245h5") || sig.contains("eg8145x6") || sig.contains("eg8041x6") ->
                     RouterModelType.HUAWEI_GPON_WIFI6 to (exactModel ?: "Huawei GPON Wi-Fi 6")
                 sig.contains("dn8245") || sig.contains("hg630") || sig.contains("hg633") || sig.contains("hg658") ->
@@ -216,20 +244,20 @@ object RouterAutoDetector {
                     sig.contains("eg8245") || (sig.contains("txt_username") && sig.contains("txt_password")) ->
                     RouterModelType.HUAWEI_GPON_HG_EG to (exactModel ?: "Huawei GPON ONT")
 
-                // ZTE GPON / VDSL
-                sig.contains("f673") || sig.contains("f6600") || sig.contains("h1600") ->
-                    RouterModelType.ZTE_GPON_F673_H to (exactModel ?: "ZTE GPON Wi-Fi 6")
-                sig.contains("f670") || sig.contains("f660") || sig.contains("f680") || sig.contains("f609") ||
-                    sig.contains("f612") || sig.contains("frm_username") && sig.contains("f6") ->
-                    RouterModelType.ZTE_GPON_F6XX to (exactModel ?: "ZTE GPON ONT")
-                sig.contains("h168n") || sig.contains("h188a") || sig.contains("h198a") || sig.contains("h298a") ||
-                    sig.contains("zxhn") || sig.contains("frm_username") ->
-                    RouterModelType.ZTE_H168N_H188A to (exactModel ?: "ZTE ZXHN Router")
-
-                // FiberHome GPON
+                // FiberHome before ZTE (distinct user_name/loginpp form)
                 sig.contains("an5506") || sig.contains("hg6143") || sig.contains("hg6245") || sig.contains("hg6543") ||
                     sig.contains("sr1041") || sig.contains("fiberhome") || (sig.contains("user_name") && sig.contains("loginpp")) ->
                     RouterModelType.FIBERHOME_GPON to (exactModel ?: "FiberHome GPON ONT")
+
+                // ZTE GPON / VDSL (specific models first)
+                sig.contains("f673") || sig.contains("f6600") || sig.contains("h1600") ->
+                    RouterModelType.ZTE_GPON_F673_H to (exactModel ?: "ZTE GPON Wi-Fi 6")
+                sig.contains("f670") || sig.contains("f660") || sig.contains("f680") || sig.contains("f609") ||
+                    sig.contains("f612") ->
+                    RouterModelType.ZTE_GPON_F6XX to (exactModel ?: "ZTE GPON ONT")
+                sig.contains("h168n") || sig.contains("h188a") || sig.contains("h198a") || sig.contains("h298a") ||
+                    sig.contains("zxhn") ->
+                    RouterModelType.ZTE_H168N_H188A to (exactModel ?: "ZTE ZXHN Router")
 
                 // Nokia / Alcatel-Lucent GPON
                 sig.contains("g-2425") || sig.contains("g-240w") || sig.contains("g-140w") || sig.contains("g-2426") ||
@@ -238,11 +266,17 @@ object RouterAutoDetector {
 
                 // TP-Link GPON / XPON
                 sig.contains("xx230") || sig.contains("xc220") || sig.contains("tx-6610") ||
-                    sig.contains("xz000") || (sig.contains("tp-link") && (sig.contains("gpon") || sig.contains("xpon") || sig.contains("pc-login-user"))) ->
+                    sig.contains("xz000") || (sig.contains("tp-link") && (hasGponWord || sig.contains("xpon") || sig.contains("pc-login-user"))) ->
                     RouterModelType.TPLINK_GPON to (exactModel ?: "TP-Link GPON")
 
-                // Generic GPON / Fiber
-                sig.contains("gpon") || sig.contains("epon") || sig.contains(" ont ") || title.contains("ONT", true) ->
+                // Generic ZTE frm_username fallback (only after FiberHome & specific models)
+                sig.contains("frm_username") && sig.contains("f6") ->
+                    RouterModelType.ZTE_GPON_F6XX to (exactModel ?: "ZTE GPON ONT")
+                sig.contains("frm_username") ->
+                    RouterModelType.ZTE_H168N_H188A to (exactModel ?: "ZTE ZXHN Router")
+
+                // Generic GPON / Fiber using word boundaries or page title
+                hasGponWord || hasOntWord || titleLower.contains("ont") || titleLower.contains("gpon") ->
                     RouterModelType.GENERIC_GPON_WEB to (title.ifBlank { "GPON ONT" })
 
                 else -> null
