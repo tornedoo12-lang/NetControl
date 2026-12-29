@@ -1618,8 +1618,12 @@ class ZyxelVmg3625Driver(
         val radioCandidates = if (want5G) listOf(2, 1, 0) else listOf(1, 0, 2)
         var resolvedRadioIdx = radioCandidates.first()
         var scanTimeStr = ""
+        val scanBudgetMs = 45_000L
+        val budgetStart = System.currentTimeMillis()
+        log("WlChScan init: band=$bandStr wlanCount=${objs.size} matchedIndex=$targetIndex bandIdx=$bandIdx candidates=$radioCandidates")
         for (rc in radioCandidates) {
-            val scanTimeRaw = fetchWirelessJson("/cgi-bin/Wireless?action=WlGetScanTime&radioIdx=$rc", timeoutSec = 10)
+            if (System.currentTimeMillis() - budgetStart >= scanBudgetMs - 10_000L) break
+            val scanTimeRaw = fetchWirelessJson("/cgi-bin/Wireless?action=WlGetScanTime&radioIdx=$rc", timeoutSec = 5)
             if (chScanUnauthorized) {
                 return@withContext DriverResult.Error(
                     "فحص القنوات من داخل الراوتر غير متاح لهذا الحساب أو الفيرموير (HTTP 401). يمكنك استخدام فحص الموبايل بدلاً منه."
@@ -1639,10 +1643,9 @@ class ZyxelVmg3625Driver(
             }
         }
 
-        // 2) Single trigger (using 1-based radioIdx order) + polled dump within a 45s budget
-        val scanBudgetMs = 45_000L
-        val budgetStart = System.currentTimeMillis()
-        val scanResult = kotlinx.coroutines.withTimeoutOrNull(scanBudgetMs) {
+        // 2) Single trigger (using 1-based radioIdx order) + polled dump within remaining 45s total budget
+        val remainingBudgetMs = (scanBudgetMs - (System.currentTimeMillis() - budgetStart)).coerceAtLeast(5_000L)
+        val scanResult = kotlinx.coroutines.withTimeoutOrNull(remainingBudgetMs) {
             var activePath = "/cgi-bin/Wireless?action=WlChScan&radioIdx=$resolvedRadioIdx"
             var triggerBody: String? = null
             val tryOrder = (listOf(resolvedRadioIdx) + radioCandidates).distinct()
@@ -1837,7 +1840,12 @@ class ZyxelVmg3625Driver(
                     }
                 }
             } else if (ep.startsWith("/cgi-bin/")) {
-                val tryUrls = if (ep.contains("?")) listOf(ep) else listOf(ep, "$ep?band=$bandIdx", "$ep?band=$bandShort")
+                val tryUrls = if (ep.contains("?")) listOf(ep) else linkedSetOf(
+                    ep,
+                    "$ep?band=$resolvedRadioIdx",
+                    "$ep?band=$bandIdx",
+                    "$ep?band=$bandShort"
+                ).toList()
                 for (u in tryUrls) {
                     tryFetchAndParseRouterScanCgi(u, want5G, allowedChannels, ownSsid, ownBssid)?.let {
                         return@withContext DriverResult.Success(it)
@@ -1849,18 +1857,25 @@ class ZyxelVmg3625Driver(
         // Known Zyxel V550 CGI handlers fallback (matches /cgi-bin/xDSLStatistics_handle naming convention)
         val candidateCgis = linkedSetOf(
             "/cgi-bin/channel_status_handle?band=$bandShort",
+            "/cgi-bin/channel_status_handle?band=$resolvedRadioIdx",
             "/cgi-bin/channel_status_handle?band=$bandIdx",
             "/cgi-bin/channel_status_handle",
             "/cgi-bin/ChannelStatus?band=$bandShort",
             "/cgi-bin/ChannelStatus",
+            "/cgi-bin/getChannelStatus?band=$resolvedRadioIdx",
             "/cgi-bin/getChannelStatus?band=$bandIdx",
+            "/cgi-bin/wifi_scan_handle?band=$resolvedRadioIdx",
             "/cgi-bin/wifi_scan_handle?band=$bandIdx",
             "/cgi-bin/WiFi_Scan?band=$bandShort",
             "/cgi-bin/wifi_scan?band=$bandShort",
+            "/cgi-bin/SiteSurvey?band=$resolvedRadioIdx",
             "/cgi-bin/SiteSurvey?band=$bandIdx",
+            "/cgi-bin/site_survey?band=$resolvedRadioIdx",
             "/cgi-bin/site_survey?band=$bandIdx",
             "/cgi-bin/SiteSurvey",
+            "/cgi-bin/channel_scan?band=$resolvedRadioIdx",
             "/cgi-bin/channel_scan?band=$bandIdx",
+            "/cgi-bin/wlan_scan?band=$resolvedRadioIdx",
             "/cgi-bin/wlan_scan?band=$bandIdx"
         )
         for (cgi in candidateCgis) {
