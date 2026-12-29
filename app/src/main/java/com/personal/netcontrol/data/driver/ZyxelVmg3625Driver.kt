@@ -189,7 +189,7 @@ class ZyxelVmg3625Driver(
             val ak = aesKey
             if (ak != null) {
                 store?.saveZyxelSession(
-                    profile.id,
+                    sessionStorageKey,
                     newSk,
                     Base64.encodeToString(ak, Base64.NO_WRAP),
                     savedCookieHeader
@@ -612,7 +612,7 @@ class ZyxelVmg3625Driver(
                 val ak = aesKey
                 if (!sk.isNullOrBlank() && ak != null) {
                     store?.saveZyxelSession(
-                        profile.id,
+                        sessionStorageKey,
                         sk,
                         Base64.encodeToString(ak, Base64.NO_WRAP),
                         savedCookieHeader
