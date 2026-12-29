@@ -119,7 +119,7 @@ fun ConnectionsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "إدارة الراوتر — نسخة شخصية بدون قيود",
+                            text = "إدارة الراوتر • v${com.personal.netcontrol.BuildConfig.VERSION_NAME}",
                             color = nc.textSecondary,
                             fontSize = 12.sp
                         )

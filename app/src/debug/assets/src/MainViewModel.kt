@@ -13,10 +13,13 @@ import com.personal.netcontrol.data.driver.TpLinkRouterDriver
 import com.personal.netcontrol.data.driver.ZteRouterDriver
 import com.personal.netcontrol.data.driver.ZyxelVmg3625Driver
 import com.personal.netcontrol.data.model.*
+import com.personal.netcontrol.data.storage.CrashGuard
 import com.personal.netcontrol.data.storage.SecureStore
 import com.personal.netcontrol.tools.NetworkTools
 import com.personal.netcontrol.ui.theme.DarkThemePalette
 import com.personal.netcontrol.ui.theme.ThemeMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -81,13 +84,40 @@ data class AppUiState(
     val lanHosts: List<LanScanHost> = emptyList(),
     val isScanningLan: Boolean = false,
     val cgnatResult: CgnatCheckResult? = null,
-    val isCheckingCgnat: Boolean = false
+    val isCheckingCgnat: Boolean = false,
+    val lastCrashReport: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val store = SecureStore(application)
     private var driver: RouterDriver? = null
+
+    private val ioExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable is CancellationException) return@CoroutineExceptionHandler
+        CrashGuard.recordCaught(getApplication(), "COROUTINE_IO", throwable)
+        val report = CrashGuard.loadLastCrash(getApplication())
+        _uiState.update {
+            it.copy(
+                isConnecting = false,
+                isBusy = false,
+                connectionStage = "",
+                errorMessage = "حدث خطأ غير متوقع (${throwable::class.java.simpleName}): ${throwable.message.orEmpty().take(120)}",
+                lastCrashReport = report
+            )
+        }
+    }
+
+    private suspend fun <T> safeDriverCall(tag: String, block: suspend () -> DriverResult<T>): DriverResult<T> {
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            CrashGuard.recordCaught(getApplication(), "REFRESH($tag)", e)
+            DriverResult.Error("خطأ داخلي في $tag (${e::class.java.simpleName}): ${e.message.orEmpty().take(120)}")
+        }
+    }
 
     private val busyCount = AtomicInteger(0)
 
@@ -109,6 +139,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(cardErrors = emptyMap()) }
     }
 
+    fun dismissCrashReport() {
+        CrashGuard.clearLastCrash(getApplication())
+        _uiState.update { it.copy(lastCrashReport = null) }
+    }
+
     private val _uiState = MutableStateFlow(
         AppUiState(
             darkMode = store.isDarkMode(),
@@ -120,7 +155,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             routers = store.loadRouters().map { it.copy(password = "") },
             deviceAliases = store.loadDeviceAliases(),
             alertMacs = store.loadAlertMacs(),
-            quotaGb = store.loadQuotaGb()
+            quotaGb = store.loadQuotaGb(),
+            lastCrashReport = CrashGuard.loadLastCrash(application)
         )
     )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
@@ -243,7 +279,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(errorMessage = "يرجى تعديل الراوتر وإدخال كلمة مرور الدخول أولاً (أو جرّب وضع التجربة).") }
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
             _uiState.update {
                 it.copy(
                     isConnecting = true,
@@ -252,59 +288,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     errorMessage = null
                 )
             }
-            val newDriver: RouterDriver = when (full.modelType) {
-                RouterModelType.DEMO -> DemoRouterDriver()
-                RouterModelType.ZYXEL_VMG3625_T50B,
-                RouterModelType.ZYXEL_GPON_PMG,
-                RouterModelType.ZYXEL_GPON_PX -> ZyxelVmg3625Driver(full, store)
-                RouterModelType.HUAWEI_GPON_HG_EG,
-                RouterModelType.HUAWEI_GPON_WIFI6,
-                RouterModelType.HUAWEI_DG8045,
-                RouterModelType.HUAWEI_HG630_DG8045 -> HuaweiRouterDriver(full)
-                RouterModelType.ZTE_GPON_F6XX,
-                RouterModelType.ZTE_GPON_F673_H,
-                RouterModelType.ZTE_H168N_H188A -> ZteRouterDriver(full)
-                RouterModelType.TPLINK_GPON -> TpLinkRouterDriver(full)
-                RouterModelType.FIBERHOME_GPON -> FiberHomeRouterDriver(full)
-                RouterModelType.NOKIA_GPON -> NokiaRouterDriver(full)
-                RouterModelType.GENERIC_GPON_WEB -> GenericGponDriver(full)
-            }
-            driver = newDriver
-            _uiState.update { it.copy(connectionStage = "جاري تسجيل الدخول...") }
+            try {
+                val newDriver: RouterDriver = when (full.modelType) {
+                    RouterModelType.DEMO -> DemoRouterDriver()
+                    RouterModelType.ZYXEL_VMG3625_T50B,
+                    RouterModelType.ZYXEL_GPON_PMG,
+                    RouterModelType.ZYXEL_GPON_PX -> ZyxelVmg3625Driver(full, store)
+                    RouterModelType.HUAWEI_GPON_HG_EG,
+                    RouterModelType.HUAWEI_GPON_WIFI6,
+                    RouterModelType.HUAWEI_DG8045,
+                    RouterModelType.HUAWEI_HG630_DG8045 -> HuaweiRouterDriver(full)
+                    RouterModelType.ZTE_GPON_F6XX,
+                    RouterModelType.ZTE_GPON_F673_H,
+                    RouterModelType.ZTE_H168N_H188A -> ZteRouterDriver(full)
+                    RouterModelType.TPLINK_GPON -> TpLinkRouterDriver(full)
+                    RouterModelType.FIBERHOME_GPON -> FiberHomeRouterDriver(full)
+                    RouterModelType.NOKIA_GPON -> NokiaRouterDriver(full)
+                    RouterModelType.GENERIC_GPON_WEB -> GenericGponDriver(full)
+                }
+                driver = newDriver
+                _uiState.update { it.copy(connectionStage = "جاري تسجيل الدخول...") }
 
-            when (val res = newDriver.connectAndLogin()) {
-                is DriverResult.Success -> {
-                    val updatedProfile = full.copy(lastConnectedMillis = System.currentTimeMillis())
-                    val safeUpdated = updatedProfile.copy(password = "")
-                    val updatedList = _uiState.value.routers.map { if (it.id == updatedProfile.id) safeUpdated else it }
-                    store.saveRouters(_uiState.value.routers.map { if (it.id == updatedProfile.id) updatedProfile else it })
-                    _uiState.update {
-                        it.copy(
-                            routers = updatedList,
-                            activeRouter = safeUpdated,
-                            isConnecting = false,
-                            isConnected = true,
-                            overview = res.data,
-                            deviceHistory = store.loadDeviceHistory(updatedProfile.id),
-                            diagnosticLogs = newDriver.diagnosticLog,
-                            connectionStage = ""
-                        )
+                when (val res = newDriver.connectAndLogin()) {
+                    is DriverResult.Success -> {
+                        val updatedProfile = full.copy(lastConnectedMillis = System.currentTimeMillis())
+                        val safeUpdated = updatedProfile.copy(password = "")
+                        val updatedList = _uiState.value.routers.map { if (it.id == updatedProfile.id) safeUpdated else it }
+                        runCatching {
+                            store.saveRouters(_uiState.value.routers.map { if (it.id == updatedProfile.id) updatedProfile else it })
+                        }.onFailure { CrashGuard.recordCaught(getApplication(), "SAVE_ROUTERS_AFTER_LOGIN", it) }
+                        val history = runCatching { store.loadDeviceHistory(updatedProfile.id) }.getOrDefault(emptyList())
+                        _uiState.update {
+                            it.copy(
+                                routers = updatedList,
+                                activeRouter = safeUpdated,
+                                isConnecting = false,
+                                isConnected = true,
+                                overview = res.data,
+                                deviceHistory = history,
+                                diagnosticLogs = newDriver.diagnosticLog,
+                                connectionStage = ""
+                            )
+                        }
+                        refreshAllRouterData()
+                        withContext(Dispatchers.Main) {
+                            onSuccess()
+                        }
                     }
-                    refreshAllRouterData()
-                    withContext(Dispatchers.Main) {
-                        onSuccess()
+                    is DriverResult.Error -> {
+                        _uiState.update {
+                            it.copy(
+                                isConnecting = false,
+                                isConnected = false,
+                                connectionStage = "",
+                                errorMessage = res.message,
+                                diagnosticLogs = newDriver.diagnosticLog
+                            )
+                        }
                     }
                 }
-                is DriverResult.Error -> {
-                    _uiState.update {
-                        it.copy(
-                            isConnecting = false,
-                            isConnected = false,
-                            connectionStage = "",
-                            errorMessage = res.message,
-                            diagnosticLogs = newDriver.diagnosticLog
-                        )
-                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                CrashGuard.recordCaught(getApplication(), "CONNECT_TO_ROUTER", e)
+                _uiState.update {
+                    it.copy(
+                        isConnecting = false,
+                        isConnected = false,
+                        connectionStage = "",
+                        errorMessage = "فشل الاتصال بخطأ داخلي (${e::class.java.simpleName}): ${e.message.orEmpty().take(120)}",
+                        lastCrashReport = CrashGuard.loadLastCrash(getApplication())
+                    )
                 }
             }
         }
@@ -345,58 +399,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAllRouterData() {
         val d = driver ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
             beginBusy()
-            _uiState.update { it.copy(cardErrors = emptyMap()) }
-            val routerId = _uiState.value.activeRouter?.id.orEmpty()
-            coroutineScope {
-                val ovA = async { d.getOverview() }
-                val devA = async { d.getConnectedDevices() }
-                val blkA = async { d.getBlockedMacs() }
-                val w24A = async { d.getWifiConfig("2.4GHz") }
-                val w5A = async { d.getWifiConfig("5GHz") }
-                val dslA = async { d.getDslLineInfo() }
-                val dnsA = async { d.getDnsConfig() }
-                val pppA = async { d.getPppoeConfig() }
+            try {
+                _uiState.update { it.copy(cardErrors = emptyMap()) }
+                val routerId = _uiState.value.activeRouter?.id.orEmpty()
+                coroutineScope {
+                    val ovA = async { safeDriverCall("overview") { d.getOverview() } }
+                    val devA = async { safeDriverCall("devices") { d.getConnectedDevices() } }
+                    val blkA = async { safeDriverCall("blocked") { d.getBlockedMacs() } }
+                    val w24A = async { safeDriverCall("wifi24") { d.getWifiConfig("2.4GHz") } }
+                    val w5A = async { safeDriverCall("wifi5") { d.getWifiConfig("5GHz") } }
+                    val dslA = async { safeDriverCall("dsl") { d.getDslLineInfo() } }
+                    val dnsA = async { safeDriverCall("dns") { d.getDnsConfig() } }
+                    val pppA = async { safeDriverCall("pppoe") { d.getPppoeConfig() } }
 
-                when (val r = ovA.await()) {
-                    is DriverResult.Success -> _uiState.update { it.copy(overview = r.data) }
-                    is DriverResult.Error -> errorCard("overview", r.message)
-                }
-                when (val r = devA.await()) {
-                    is DriverResult.Success -> {
-                        val mergedHistory = if (routerId.isNotBlank()) store.mergeDeviceHistory(routerId, r.data) else null
-                        _uiState.update { it.copy(devices = r.data, deviceHistory = mergedHistory ?: it.deviceHistory) }
+                    when (val r = ovA.await()) {
+                        is DriverResult.Success -> _uiState.update { it.copy(overview = r.data) }
+                        is DriverResult.Error -> errorCard("overview", r.message)
                     }
-                    is DriverResult.Error -> errorCard("devices", r.message)
+                    when (val r = devA.await()) {
+                        is DriverResult.Success -> {
+                            val mergedHistory = if (routerId.isNotBlank()) {
+                                runCatching { store.mergeDeviceHistory(routerId, r.data) }.getOrNull()
+                            } else null
+                            _uiState.update { it.copy(devices = r.data, deviceHistory = mergedHistory ?: it.deviceHistory) }
+                        }
+                        is DriverResult.Error -> errorCard("devices", r.message)
+                    }
+                    when (val r = blkA.await()) {
+                        is DriverResult.Success -> _uiState.update { it.copy(blockedMacs = r.data) }
+                        is DriverResult.Error -> errorCard("blocked", r.message)
+                    }
+                    when (val r = w24A.await()) {
+                        is DriverResult.Success -> _uiState.update { it.copy(wifi24 = r.data) }
+                        is DriverResult.Error -> errorCard("wifi24", r.message)
+                    }
+                    when (val r = w5A.await()) {
+                        is DriverResult.Success -> _uiState.update { it.copy(wifi5 = r.data) }
+                        is DriverResult.Error -> errorCard("wifi5", r.message)
+                    }
+                    when (val r = dslA.await()) {
+                        is DriverResult.Success -> _uiState.update { it.copy(dslInfo = r.data) }
+                        is DriverResult.Error -> errorCard("dsl", r.message)
+                    }
+                    when (val r = dnsA.await()) {
+                        is DriverResult.Success -> _uiState.update { it.copy(dnsConfig = r.data) }
+                        is DriverResult.Error -> errorCard("dns", r.message)
+                    }
+                    when (val r = pppA.await()) {
+                        is DriverResult.Success -> _uiState.update { it.copy(pppoeConfig = r.data) }
+                        is DriverResult.Error -> errorCard("pppoe", r.message)
+                    }
                 }
-                when (val r = blkA.await()) {
-                    is DriverResult.Success -> _uiState.update { it.copy(blockedMacs = r.data) }
-                    is DriverResult.Error -> errorCard("blocked", r.message)
-                }
-                when (val r = w24A.await()) {
-                    is DriverResult.Success -> _uiState.update { it.copy(wifi24 = r.data) }
-                    is DriverResult.Error -> errorCard("wifi24", r.message)
-                }
-                when (val r = w5A.await()) {
-                    is DriverResult.Success -> _uiState.update { it.copy(wifi5 = r.data) }
-                    is DriverResult.Error -> errorCard("wifi5", r.message)
-                }
-                when (val r = dslA.await()) {
-                    is DriverResult.Success -> _uiState.update { it.copy(dslInfo = r.data) }
-                    is DriverResult.Error -> errorCard("dsl", r.message)
-                }
-                when (val r = dnsA.await()) {
-                    is DriverResult.Success -> _uiState.update { it.copy(dnsConfig = r.data) }
-                    is DriverResult.Error -> errorCard("dns", r.message)
-                }
-                when (val r = pppA.await()) {
-                    is DriverResult.Success -> _uiState.update { it.copy(pppoeConfig = r.data) }
-                    is DriverResult.Error -> errorCard("pppoe", r.message)
-                }
+                _uiState.update { it.copy(diagnosticLogs = d.diagnosticLog) }
+            } finally {
+                endBusy()
             }
-            _uiState.update { it.copy(diagnosticLogs = d.diagnosticLog) }
-            endBusy()
         }
     }
 

@@ -20,6 +20,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        com.personal.netcontrol.data.storage.CrashGuard.install(applicationContext)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         applyRefreshRatePreference(viewModel.uiState.value.highRefreshEnabled)

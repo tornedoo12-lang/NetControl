@@ -7,7 +7,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -81,6 +83,61 @@ fun NetControlApp(viewModel: MainViewModel) {
     }
 
     val showBottomBar = state.isConnected && currentRoute in setOf("dashboard", "devices", "wifi", "tools")
+
+    val crashReport = state.lastCrashReport
+    if (!crashReport.isNullOrBlank()) {
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissCrashReport() },
+            title = { Text("تقرير انهيار محفوظ") },
+            text = {
+                androidx.compose.foundation.layout.Column(
+                    modifier = Modifier.heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "تم حفظ آخر خطأ تلقائياً (بدون كلمات مرور أو أسرار). انسخه أو شاركه لنُصلحه بدقة:",
+                        fontSize = 12.sp
+                    )
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                    ) {
+                        androidx.compose.foundation.text.selection.SelectionContainer {
+                            Text(
+                                text = crashReport,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 240.dp)
+                                    .verticalScroll(rememberScrollState())
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("NetControl-crash", crashReport))
+                }) { Text("نسخ") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_SUBJECT, "NetControl crash report")
+                            putExtra(android.content.Intent.EXTRA_TEXT, crashReport)
+                        }
+                        ctx.startActivity(android.content.Intent.createChooser(send, "مشاركة تقرير الانهيار"))
+                    }) { Text("مشاركة") }
+                    TextButton(onClick = { viewModel.dismissCrashReport() }) { Text("إغلاق") }
+                }
+            }
+        )
+    }
 
     Box(
         modifier = Modifier

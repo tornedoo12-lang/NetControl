@@ -52,7 +52,8 @@ object LocalNetworkClient {
         onCookieHeaderUpdate: ((String) -> Unit)? = null
     ): OkHttpClient {
         val hostOnly = extractHostname(targetHost)
-        val cookieStore = HashMap<String, List<Cookie>>()
+        val cookieStore = java.util.concurrent.ConcurrentHashMap<String, List<Cookie>>()
+        val cookieLock = Any()
         if (initialCookieHeader.isNotBlank()) {
             val restored = initialCookieHeader.split(";")
                 .map { it.trim() }
@@ -73,14 +74,17 @@ object LocalNetworkClient {
 
         val jar = object : CookieJar {
             override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-                val merged = cookieStore[url.host].orEmpty()
-                    .filterNot { old -> cookies.any { it.name == old.name } } + cookies
-                cookieStore[url.host] = merged
-                onCookieHeaderUpdate?.invoke(merged.joinToString("; ") { "${it.name}=${it.value}" })
+                val header = synchronized(cookieLock) {
+                    val merged = cookieStore[url.host].orEmpty()
+                        .filterNot { old -> cookies.any { it.name == old.name } } + cookies
+                    cookieStore[url.host] = merged
+                    merged.joinToString("; ") { "${it.name}=${it.value}" }
+                }
+                onCookieHeaderUpdate?.invoke(header)
             }
 
             override fun loadForRequest(url: HttpUrl): List<Cookie> {
-                return cookieStore[url.host].orEmpty()
+                return synchronized(cookieLock) { cookieStore[url.host].orEmpty() }
             }
         }
 
