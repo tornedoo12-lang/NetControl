@@ -299,7 +299,14 @@ class ZyxelVmg3625Driver(
                             val readable = redactSecrets(
                                 if (decrypted.length() > 0) decrypted.toString() else raw
                             ).take(220)
-                            return@withLock DriverResult.Error("HTTP ${resp.code} على $path", readable)
+                            val msg = when (resp.code) {
+                                401 -> "HTTP 401 على $path — انتهت الجلسة"
+                                403 -> "HTTP 403 على $path — صلاحيتك على الراوتر لا تسمح بهذا القسم"
+                                404 -> "HTTP 404 على $path — هذا القسم غير موجود في فيرموير الراوتر"
+                                504 -> "HTTP 504 على $path — الراوتر لم يرد في الوقت المحدد"
+                                else -> "HTTP ${resp.code} على $path"
+                            }
+                            return@withLock DriverResult.Error(msg, readable)
                         }
                         val obj0 = extractArray(decrypted).optJSONObject(0)
                         val zcfgResult = listOf(

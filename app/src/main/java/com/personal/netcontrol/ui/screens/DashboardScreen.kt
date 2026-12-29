@@ -138,7 +138,7 @@ fun DashboardScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Rounded.NotificationsActive, null, tint = NcColors.CyanGlow, modifier = Modifier.size(18.dp))
                                 Text(
-                                    "تنبيه: ${state.newlyDetectedDevices.size} جهاز جديد متصل بالشبكة",
+                                    "تنبيه (عند الفتح): ${state.newlyDetectedDevices.size} جهاز جديد متصل بالشبكة",
                                     color = NcColors.CyanGlow,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.5.sp
