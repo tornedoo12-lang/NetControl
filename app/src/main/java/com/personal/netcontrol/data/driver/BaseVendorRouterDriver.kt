@@ -33,7 +33,8 @@ abstract class BaseVendorRouterDriver(
 
     protected val client = LocalNetworkClient.buildLanClient(
         targetHost = activeHost,
-        allowSelfSigned = isRemote && profile.trustSelfSignedRemote
+        allowSelfSigned = isRemote && profile.trustSelfSignedRemote,
+        allowCleartext = !isRemote
     )
 
     protected var reachable: Boolean = false

@@ -25,7 +25,8 @@ class GenericGponDriver(
 
     private val client = LocalNetworkClient.buildLanClient(
         targetHost = activeHost,
-        allowSelfSigned = isRemote && profile.trustSelfSignedRemote
+        allowSelfSigned = isRemote && profile.trustSelfSignedRemote,
+        allowCleartext = !isRemote
     )
 
     private var detectedTitle: String = ""

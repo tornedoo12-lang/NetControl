@@ -49,6 +49,7 @@ class ZyxelVmg3625Driver(
         targetHost = effectiveHost,
         initialCookieHeader = savedCookieHeader,
         allowSelfSigned = isRemoteTarget && profile.trustSelfSignedRemote,
+        allowCleartext = !isRemoteTarget,
         onCookieHeaderUpdate = { header ->
             savedCookieHeader = header
             val sk = sessionKey
@@ -79,7 +80,17 @@ class ZyxelVmg3625Driver(
 
     private data class CacheEntry(val data: JSONObject, val timestampMs: Long)
     private val oidCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry>()
-    private val cacheTtlMs = 4_000L
+
+    private fun ttlForOid(oid: String): Long = when (oid) {
+        "status", "lanhosts", "dhcp_lease" -> 3_000L
+        "wlan", "wifi_others", "wifi_macfilter" -> 12_000L
+        "dns", "firewall_acl", "nat_addr_map", "qos_shaper", "lan", "wan" -> 20_000L
+        else -> 4_000L
+    }
+
+    private fun invalidateOid(vararg oids: String) {
+        oids.forEach { oidCache.remove(it) }
+    }
 
     // Single serialized session owner: prevents concurrent requests from crashing Zyxel's embedded HTTP server
     private val requestMutex = Mutex()
@@ -430,7 +441,7 @@ class ZyxelVmg3625Driver(
         val now = System.currentTimeMillis()
         if (!force) {
             oidCache[oid]?.let {
-                if (now - it.timestampMs < cacheTtlMs) return it.data
+                if (now - it.timestampMs < ttlForOid(oid)) return it.data
             }
         }
         val skBefore = sessionKey

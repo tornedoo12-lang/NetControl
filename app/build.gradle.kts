@@ -12,8 +12,8 @@ android {
         applicationId = "com.personal.netcontrol"
         minSdk = 24
         targetSdk = 35
-        versionCode = 62
-        versionName = "2.60.0"
+        versionCode = 63
+        versionName = "2.61.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -68,9 +68,20 @@ android {
         buildConfig = true
     }
 
+    val syncDebugSourceAssets by tasks.registering(Sync::class) {
+        from("src/main/java/com/personal/netcontrol") {
+            include("**/*.kt")
+            eachFile {
+                path = "src/${name}"
+            }
+            includeEmptyDirs = false
+        }
+        into(layout.buildDirectory.dir("generated/debugSourceAssets"))
+    }
+
     sourceSets {
         getByName("debug") {
-            assets.srcDir("src/debug/assets")
+            assets.srcDir(syncDebugSourceAssets.map { it.destinationDir })
         }
     }
 
