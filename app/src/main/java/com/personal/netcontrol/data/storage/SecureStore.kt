@@ -528,42 +528,91 @@ class SecureStore(context: Context) {
         val cookieHeader: String
     )
 
-    fun saveZyxelSession(routerId: String, sessionKey: String, aesKeyB64: String, cookieHeader: String) {
-        val obj = JSONObject().apply {
-            put("sessionKey", sessionKey)
-            put("aesKeyB64", aesKeyB64)
-            put("cookieHeader", cookieHeader)
+    object SessionVaultLogic {
+        fun keyFor(storageId: String): String = "session_enc_$storageId"
+
+        fun save(
+            storageId: String,
+            sessionKey: String,
+            aesKeyB64: String,
+            cookieHeader: String,
+            encryptFn: (String) -> String?,
+            putString: (String, String) -> Unit
+        ): Boolean {
+            if (storageId.isBlank()) return false
+            val obj = JSONObject().apply {
+                put("sessionKey", sessionKey)
+                put("aesKeyB64", aesKeyB64)
+                put("cookieHeader", cookieHeader)
+            }
+            val encrypted = encryptFn(obj.toString()) ?: return false
+            putString(keyFor(storageId), encrypted)
+            return true
         }
-        val encrypted = encrypt(obj.toString()) ?: return
-        prefs.edit().putString("session_enc_$routerId", encrypted).apply()
+
+        fun load(
+            storageId: String,
+            getString: (String) -> String?,
+            decryptFn: (String) -> String?
+        ): SavedZyxelSession? {
+            if (storageId.isBlank()) return null
+            val enc = getString(keyFor(storageId)) ?: return null
+            val plain = decryptFn(enc)
+            if (plain.isNullOrBlank()) return null
+            return runCatching {
+                val obj = JSONObject(plain)
+                val sk = obj.optString("sessionKey", "")
+                val ak = obj.optString("aesKeyB64", "")
+                val ck = obj.optString("cookieHeader", "")
+                if (sk.isBlank() && ck.isBlank()) null
+                else SavedZyxelSession(sk, ak, ck)
+            }.getOrNull()
+        }
+
+        fun clear(storageId: String, removeKey: (String) -> Unit) {
+            if (storageId.isBlank()) return
+            removeKey(keyFor(storageId))
+        }
+
+        fun clearAllForRouter(
+            routerId: String,
+            allKeys: Set<String>,
+            removeKey: (String) -> Unit
+        ) {
+            if (routerId.isBlank()) return
+            val exact = keyFor(routerId)
+            val scopedPrefix = "${exact}|"
+            allKeys.filter { it == exact || it.startsWith(scopedPrefix) }.forEach(removeKey)
+        }
+    }
+
+    fun saveZyxelSession(routerId: String, sessionKey: String, aesKeyB64: String, cookieHeader: String) {
+        SessionVaultLogic.save(
+            storageId = routerId,
+            sessionKey = sessionKey,
+            aesKeyB64 = aesKeyB64,
+            cookieHeader = cookieHeader,
+            encryptFn = ::encrypt,
+            putString = { k, v -> prefs.edit().putString(k, v).apply() }
+        )
     }
 
     fun loadZyxelSession(routerId: String): SavedZyxelSession? {
-        val enc = prefs.getString("session_enc_$routerId", null) ?: return null
-        val plain = decrypt(enc)
-        if (plain.isNullOrBlank()) return null
-        return runCatching {
-            val obj = JSONObject(plain)
-            val sk = obj.optString("sessionKey", "")
-            val ak = obj.optString("aesKeyB64", "")
-            val ck = obj.optString("cookieHeader", "")
-            if (sk.isBlank() && ck.isBlank()) null
-            else SavedZyxelSession(sk, ak, ck)
-        }.getOrNull()
+        return SessionVaultLogic.load(
+            storageId = routerId,
+            getString = { k -> prefs.getString(k, null) },
+            decryptFn = ::decrypt
+        )
     }
 
     fun clearZyxelSession(routerId: String) {
-        prefs.edit().remove("session_enc_$routerId").apply()
+        SessionVaultLogic.clear(routerId) { k -> prefs.edit().remove(k).apply() }
     }
 
     fun clearSessionsForRouter(routerId: String) {
         if (routerId.isBlank()) return
         val editor = prefs.edit()
-        val exact = "session_enc_$routerId"
-        val scopedPrefix = "session_enc_${routerId}|"
-        prefs.all.keys.filter { it == exact || it.startsWith(scopedPrefix) }.forEach { k ->
-            editor.remove(k)
-        }
+        SessionVaultLogic.clearAllForRouter(routerId, prefs.all.keys) { k -> editor.remove(k) }
         editor.apply()
     }
 }

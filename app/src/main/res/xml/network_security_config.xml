@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Allow local LAN router HTTP access on any private gateway IP (192.168.x.x, 10.x, IPv6 link-local) -->
-    <base-config cleartextTrafficPermitted="true">
+    <!-- Deny cleartext HTTP by default in release builds; local LAN router fallback is scoped to debug or explicit domain config -->
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
 </network-security-config>
