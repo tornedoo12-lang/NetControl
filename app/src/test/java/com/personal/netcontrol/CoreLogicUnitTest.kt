@@ -134,4 +134,25 @@ class CoreLogicUnitTest {
         assertTrue(src.contains("loadZyxelSession(sessionStorageKey"))
         assertTrue(src.contains("clearZyxelSession(sessionStorageKey"))
     }
+
+    @Test
+    fun ouiLookupNormalizationAndRandomizedDetection() {
+        val oui = com.personal.netcontrol.data.driver.OuiLookup
+        assertEquals("EC3EB31ED6D1", oui.normalizeMac("ec:3e:b3:1e:d6:d1"))
+        assertEquals("EC3EB31ED6D1", oui.normalizeMac("ec-3e-b3-1e-d6-d1"))
+        assertEquals("EC3EB31ED6D1", oui.normalizeMac("ec3e.b31e.d6d1"))
+        assertEquals("", oui.normalizeMac("not-a-mac"))
+
+        // Randomized (locally administered bit 0x02 set on first octet) across separators
+        assertTrue(oui.isRandomizedMac("da:a1:19:00:11:22"))
+        assertTrue(oui.isRandomizedMac("da-a1-19-00-11-22"))
+        assertTrue(oui.isRandomizedMac("02:11:22:33:44:55"))
+        assertFalse(oui.isRandomizedMac("ec:3e:b3:1e:d6:d1"))
+
+        // Real OUI match vs unknown prefix vs randomized MAC
+        assertEquals("Zyxel", oui.lookupVendor("ec:3e:b3:1e:d6:d1"))
+        assertEquals("Apple", oui.lookupVendor("F0-18-98-11-22-33"))
+        assertNull(oui.lookupVendor("00:00:01:22:33:44"))
+        assertNull(oui.lookupVendor("da:a1:19:00:11:22"))
+    }
 }

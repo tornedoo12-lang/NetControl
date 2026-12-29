@@ -223,6 +223,12 @@ fun DevicesScreen(
                     DetailLine("نوع الاتصال", d.connectionType.label + if (d.isGuestWifi) " (ضيوف)" else "")
                     if (d.deviceTypeLabel.isNotBlank()) DetailLine("نوع الجهاز", d.deviceTypeLabel)
                     if (d.vendorClassId.isNotBlank()) DetailLine("معرّف المصنّع", d.vendorClassId)
+                    if (d.identitySource.isNotBlank()) {
+                        DetailLine(
+                            "مصدر التعريف",
+                            "${identitySourceLabelAr(d.identitySource)} (${confidenceLabelAr(d.confidence)})"
+                        )
+                    }
                     if (d.signalDbm != null) DetailLine("قوة الإشارة", "${d.signalDbm} dBm")
                     if (d.signalBars != null) DetailLine("مستوى الإشارة", "${d.signalBars} / 5")
                     if (d.snrDb != null) DetailLine("نقاء الإشارة (SNR)", "${d.snrDb} dB")
@@ -456,7 +462,14 @@ private fun DeviceCard(
                         StatusPill("ضيوف", NcColors.WarningAmber)
                     } else if (device.deviceTypeLabel.isNotBlank()) {
                         StatusPill(device.deviceTypeLabel, NcColors.CyanGlow)
+                    } else if (device.identitySource.isNotBlank()) {
+                        val srcColor = if (device.identitySource == "randomized_mac") NcColors.WarningAmber else nc.textSecondary
+                        StatusPill(identitySourceLabelAr(device.identitySource), srcColor)
                     }
+                }
+                if (device.identitySource == "randomized_mac" && device.deviceTypeLabel.isNotBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text("${identitySourceLabelAr(device.identitySource)} • ${confidenceLabelAr(device.confidence)}", color = NcColors.WarningAmber, fontSize = 11.sp)
                 }
                 if (isOffline && device.lastSeenMillis > 0L) {
                     Spacer(Modifier.height(3.dp))
@@ -601,4 +614,20 @@ private fun formatRelativeTimeAr(timestampMs: Long): String {
         diffSec < 86400 -> "منذ ${diffSec / 3600} س"
         else -> "منذ ${diffSec / 86400} ي"
     }
+}
+
+private fun identitySourceLabelAr(source: String): String = when (source) {
+    "manual" -> "يدوي"
+    "hostname" -> "اسم الجهاز"
+    "dhcp_vendor" -> "معرّف DHCP"
+    "oui" -> "الشركة المصنّعة"
+    "randomized_mac" -> "MAC عشوائي"
+    "mac" -> "عنوان MAC"
+    else -> "غير معروف"
+}
+
+private fun confidenceLabelAr(confidence: Int): String = when {
+    confidence >= 85 -> "ثقة عالية"
+    confidence >= 55 -> "ثقة متوسطة"
+    else -> "ثقة منخفضة"
 }

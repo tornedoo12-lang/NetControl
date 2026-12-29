@@ -821,11 +821,9 @@ class ZyxelVmg3625Driver(
         val hasName = hostName.isNotBlank() && !hostName.equals("Unknown", true) && hostName != "*"
         if (hasName) return "hostname" to 90
         if (vendor.isNotBlank()) return "dhcp_vendor" to 75
-        val firstOctet = mac.split(":").firstOrNull()?.toIntOrNull(16)
-        if (firstOctet != null && (firstOctet and 0x02) != 0) {
-            return "randomized_mac" to 20
-        }
-        return if (mac.length >= 8) "oui" to 55 else "unknown" to 10
+        if (OuiLookup.isRandomizedMac(mac)) return "randomized_mac" to 20
+        if (OuiLookup.lookupVendor(mac) != null) return "oui" to 55
+        return if (OuiLookup.normalizeMac(mac).isNotEmpty()) "mac" to 30 else "unknown" to 10
     }
 
     override suspend fun getConnectedDevices(): DriverResult<List<ConnectedDevice>> {
@@ -894,6 +892,8 @@ class ZyxelVmg3625Driver(
             val addrSrc = item.optString("AddressSource", "").trim()
 
             val (idSource, idConfidence) = inferDeviceIdentity(rawName, vendor, mac)
+            val resolvedTypeLabel = inferDeviceTypeLabel(rawName, vendor, connType)
+                .ifBlank { OuiLookup.lookupVendor(mac).orEmpty() }
             all.add(
                 ConnectedDevice(
                     id = mac,
@@ -904,7 +904,7 @@ class ZyxelVmg3625Driver(
                     isActive = active,
                     isBlocked = false,
                     signalDbm = rssiDbm,
-                    deviceTypeLabel = inferDeviceTypeLabel(rawName, vendor, connType),
+                    deviceTypeLabel = resolvedTypeLabel,
                     vendorClassId = vendor,
                     signalBars = signalBars,
                     snrDb = snrDb,
