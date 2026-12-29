@@ -435,9 +435,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var refreshAllJob: kotlinx.coroutines.Job? = null
+    private var refreshDevicesJob: kotlinx.coroutines.Job? = null
+
     fun refreshAllRouterData() {
         val d = driver ?: return
-        viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
+        refreshAllJob?.cancel()
+        refreshAllJob = viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
             beginBusy()
             try {
                 _uiState.update { it.copy(cardErrors = emptyMap()) }
@@ -514,7 +518,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshDevices() {
         val d = driver ?: return
-        viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
+        refreshDevicesJob?.cancel()
+        refreshDevicesJob = viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
             beginBusy()
             try {
                 val devs = safeDriverCall("devices") { d.getConnectedDevices() }

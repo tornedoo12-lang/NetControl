@@ -355,7 +355,9 @@ data class ConnectedDevice(
     val leaseRemainingSec: Int? = null,
     val addressSource: String = "",
     val isGuestWifi: Boolean = false,
-    val lastSeenMillis: Long = 0L
+    val lastSeenMillis: Long = 0L,
+    val identitySource: String = "",
+    val confidence: Int = 0
 )
 
 data class WifiBandConfig(
