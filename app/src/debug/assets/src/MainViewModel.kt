@@ -286,7 +286,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun connectToRouter(profile: RouterProfile, onSuccess: () -> Unit) {
-        val full = store.routerWithPassword(profile.id) ?: profile
+        if (_uiState.value.isConnecting) return
+        val full = (store.routerWithPassword(profile.id) ?: profile).copy(preferRemote = profile.preferRemote)
         if (full.modelType.isFullZyxelApi && full.password.isBlank()) {
             _uiState.update { it.copy(errorMessage = "يرجى تعديل الراوتر وإدخال كلمة مرور الدخول أولاً (أو جرّب وضع التجربة).") }
             return
@@ -301,6 +302,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
+                // Cleanly release any prior active router session before switching mode/router
+                val prevDriver = driver
+                driver = null
+                if (prevDriver != null) {
+                    runCatching { prevDriver.logout() }
+                }
                 val newDriver: RouterDriver = when (full.modelType) {
                     RouterModelType.DEMO -> DemoRouterDriver()
                     RouterModelType.ZYXEL_VMG3625_T50B,

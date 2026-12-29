@@ -41,9 +41,10 @@ class ZyxelVmg3625Driver(
 ) : RouterDriver {
 
     private val effectiveHost: String = profile.activeHost()
+    private val sessionStorageKey: String = "${profile.id}|$effectiveHost"
     private val isRemoteTarget: Boolean = !LocalNetworkClient.isPrivateLanHost(effectiveHost)
     @Volatile
-    private var savedCookieHeader: String = store?.loadZyxelSession(profile.id)?.cookieHeader.orEmpty()
+    private var savedCookieHeader: String = store?.loadZyxelSession(sessionStorageKey)?.cookieHeader.orEmpty()
     private val client = LocalNetworkClient.buildLanClient(
         targetHost = effectiveHost,
         initialCookieHeader = savedCookieHeader,
@@ -53,7 +54,7 @@ class ZyxelVmg3625Driver(
             val sk = sessionKey
             val ak = aesKey
             if (!sk.isNullOrBlank() && ak != null) {
-                store?.saveZyxelSession(profile.id, sk, Base64.encodeToString(ak, Base64.NO_WRAP), header)
+                store?.saveZyxelSession(sessionStorageKey, sk, Base64.encodeToString(ak, Base64.NO_WRAP), header)
             }
         }
     )
@@ -414,7 +415,7 @@ class ZyxelVmg3625Driver(
         lastReloginAttemptMs = now
         log("DAL 401 -> attempting single automatic re-login")
         oidCache.clear()
-        store?.clearZyxelSession(profile.id)
+        store?.clearZyxelSession(sessionStorageKey)
         val loginRes = performFreshLogin()
         if (loginRes is DriverResult.Success) {
             log("relogin OK")
@@ -465,7 +466,7 @@ class ZyxelVmg3625Driver(
         }
 
         // Fast path: reuse an existing encrypted session to prevent HTTP 401 "Duplicated login"
-        val persisted = store?.loadZyxelSession(profile.id)
+        val persisted = store?.loadZyxelSession(sessionStorageKey)
         if (persisted != null && persisted.sessionKey.isNotBlank() && persisted.aesKeyB64.isNotBlank()) {
             val checkOutcome = runCatching {
                 aesKey = Base64.decode(persisted.aesKeyB64, Base64.NO_WRAP)
@@ -486,14 +487,14 @@ class ZyxelVmg3625Driver(
                         return@withContext getOverview()
                     } else {
                         log("Saved session rejected by router, logging in fresh")
-                        store.clearZyxelSession(profile.id)
+                        store.clearZyxelSession(sessionStorageKey)
                     }
                 }
                 is DriverResult.Error -> {
                     when (checkOutcome.httpCode) {
                         401 -> {
                             log("Saved session expired (HTTP 401), logging in fresh")
-                            store.clearZyxelSession(profile.id)
+                            store.clearZyxelSession(sessionStorageKey)
                         }
                         403 -> {
                             log("Saved session check returned HTTP 403 (permission/access) — keeping session")
