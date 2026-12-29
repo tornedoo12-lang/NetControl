@@ -1703,6 +1703,11 @@ class ZyxelVmg3625Driver(
                 "القناة الحالية على 5GHz ($currentChannelNum) هي قناة رادار (DFS). حسب دليل Zyxel، فحص القنوات من الراوتر يكون محجوباً عليها. غيّر القناة إلى قناة غير DFS مثل (36 أو 40 أو 44 أو 48 أو 149-161) أو استخدم فحص الموبايل بدلاً منه."
             )
         }
+        if (spentSec >= 40) {
+            return@withContext DriverResult.Error(
+                "توقف فحص القنوات بعد انتهاء المهلة (${spentSec} ث) — قد لا يزال الراديو يكمل الفحص. انتظر لحظات قبل إعادة المحاولة أو التحديث."
+            )
+        }
 
         // Cached working OID endpoint for this router (avoids probing 42 OIDs every time)
         val knownEndpoint = store?.loadChannelScanEndpoint(profile.id)

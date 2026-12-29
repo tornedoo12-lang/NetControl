@@ -437,9 +437,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var refreshAllJob: kotlinx.coroutines.Job? = null
     private var refreshDevicesJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var channelScanActive: Boolean = false
 
     fun refreshAllRouterData() {
         val d = driver ?: return
+        if (channelScanActive) return
         refreshAllJob?.cancel()
         refreshAllJob = viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
             beginBusy()
@@ -518,6 +521,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshDevices() {
         val d = driver ?: return
+        if (channelScanActive) return
         refreshDevicesJob?.cancel()
         refreshDevicesJob = viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
             beginBusy()
@@ -654,9 +658,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun scanWifiChannelsFromRouter(band: String): DriverResult<ChannelScanReport> {
         val d = driver ?: return DriverResult.Error("غير متصل بالراوتر حالياً.")
-        val result = d.scanWifiChannels(band)
-        _uiState.update { it.copy(diagnosticLogs = d.diagnosticLog) }
-        return result
+        if (channelScanActive) {
+            return DriverResult.Error("فحص القنوات جارٍ حالياً — انتظر قليلاً قبل إعادة المحاولة.")
+        }
+        channelScanActive = true
+        refreshAllJob?.cancel()
+        refreshDevicesJob?.cancel()
+        return try {
+            val result = d.scanWifiChannels(band)
+            _uiState.update { it.copy(diagnosticLogs = d.diagnosticLog) }
+            result
+        } finally {
+            channelScanActive = false
+        }
     }
 
     fun refreshDslInfo() {
