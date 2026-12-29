@@ -306,7 +306,7 @@ class ZyxelVmg3625Driver(
                                 504 -> "HTTP 504 على $path — الراوتر لم يرد في الوقت المحدد"
                                 else -> "HTTP ${resp.code} على $path"
                             }
-                            return@withLock DriverResult.Error(msg, readable)
+                            return@withLock DriverResult.Error(msg, readable, httpCode = resp.code)
                         }
                         val obj0 = extractArray(decrypted).optJSONObject(0)
                         val zcfgResult = listOf(
@@ -445,7 +445,7 @@ class ZyxelVmg3625Driver(
             }
         } else if (r is DriverResult.Error) {
             log("OID[$oid] FAIL: ${r.message}")
-            if (r.message.contains("HTTP 401") && allowRelogin && profile.password.isNotBlank()) {
+            if (r.httpCode == 401 && allowRelogin && profile.password.isNotBlank()) {
                 if (reloginOnce(skBefore)) {
                     return fetchOid(oid, force = true, allowRelogin = false)
                 }
@@ -490,18 +490,36 @@ class ZyxelVmg3625Driver(
                     }
                 }
                 is DriverResult.Error -> {
-                    // HTTP response received (e.g. 401/403/504) -> session expired, safe to clear and re-login
-                    if (checkOutcome.message.startsWith("HTTP ")) {
-                        log("Saved session expired (${checkOutcome.message}), logging in fresh")
-                        store.clearZyxelSession(profile.id)
-                    } else {
-                        // Network/timeout -> KEEP saved session and show tailored Arabic hint!
-                        val errMsg = if (isRemoteTarget) {
-                            "تعذر الوصول إلى العنوان الخارجي ($effectiveHost). تأكد من تفعيل HTTPS WAN والبورت الصحيح وعدم وجود CGNAT."
-                        } else {
-                            "تعذر الوصول إلى الراوتر ($effectiveHost). تأكد أنك متصل بشبكة الواي فاي وليس بيانات الهاتف (4G/5G)."
+                    when (checkOutcome.httpCode) {
+                        401 -> {
+                            log("Saved session expired (HTTP 401), logging in fresh")
+                            store.clearZyxelSession(profile.id)
                         }
-                        return@withContext DriverResult.Error(errMsg, checkOutcome.detail)
+                        403 -> {
+                            log("Saved session check returned HTTP 403 (permission/access) — keeping session")
+                            return@withContext DriverResult.Error(
+                                "صلاحيتك على الراوتر لا تسمح بقراءة الحالة (HTTP 403).",
+                                checkOutcome.detail,
+                                httpCode = 403
+                            )
+                        }
+                        504 -> {
+                            log("Saved session check timed out (HTTP 504) — keeping session, no relogin")
+                            return@withContext DriverResult.Error(
+                                "الراوتر لم يرد في الوقت المحدد (HTTP 504). أعد المحاولة بعد لحظة.",
+                                checkOutcome.detail,
+                                httpCode = 504
+                            )
+                        }
+                        else -> {
+                            // Network/timeout or other -> KEEP saved session and show tailored Arabic hint!
+                            val errMsg = if (isRemoteTarget) {
+                                "تعذر الوصول إلى العنوان الخارجي ($effectiveHost). تأكد من تفعيل HTTPS WAN والبورت الصحيح وعدم وجود CGNAT."
+                            } else {
+                                "تعذر الوصول إلى الراوتر ($effectiveHost). تأكد أنك متصل بشبكة الواي فاي وليس بيانات الهاتف (4G/5G)."
+                            }
+                            return@withContext DriverResult.Error(errMsg, checkOutcome.detail, httpCode = checkOutcome.httpCode)
+                        }
                     }
                 }
             }

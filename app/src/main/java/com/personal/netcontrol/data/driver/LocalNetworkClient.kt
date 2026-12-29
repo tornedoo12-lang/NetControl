@@ -123,7 +123,7 @@ object LocalNetworkClient {
             }
             builder.sslSocketFactory(sslContext.socketFactory, trustSelfSignedForConfiguredHost)
             builder.hostnameVerifier { hostname, _ ->
-                isPrivateLanHost(hostname) || (allowSelfSigned && hostname.equals(hostOnly, ignoreCase = true))
+                hostname.equals(hostOnly, ignoreCase = true)
             }
         }
 

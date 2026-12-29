@@ -421,6 +421,54 @@ class SecureStore(context: Context) {
         return next
     }
 
+    fun loadPendingNewDevices(routerId: String): List<com.personal.netcontrol.data.model.ConnectedDevice> {
+        if (routerId.isBlank()) return emptyList()
+        val raw = prefs.getString("pending_new_devs_$routerId", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val mac = o.optString("mac", "").trim().lowercase()
+                    if (mac.isBlank()) continue
+                    add(
+                        com.personal.netcontrol.data.model.ConnectedDevice(
+                            id = mac,
+                            hostName = o.optString("name", "جهاز جديد").ifBlank { "جهاز جديد" },
+                            ipAddress = o.optString("ip", ""),
+                            macAddress = mac,
+                            isActive = true
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun savePendingNewDevices(routerId: String, devices: List<com.personal.netcontrol.data.model.ConnectedDevice>) {
+        if (routerId.isBlank()) return
+        if (devices.isEmpty()) {
+            clearPendingNewDevices(routerId)
+            return
+        }
+        val arr = JSONArray()
+        devices.distinctBy { it.macAddress.lowercase() }.take(20).forEach { d ->
+            arr.put(
+                JSONObject().apply {
+                    put("mac", d.macAddress.lowercase())
+                    put("name", d.hostName)
+                    put("ip", d.ipAddress)
+                }
+            )
+        }
+        prefs.edit().putString("pending_new_devs_$routerId", arr.toString()).apply()
+    }
+
+    fun clearPendingNewDevices(routerId: String) {
+        if (routerId.isBlank()) return
+        prefs.edit().remove("pending_new_devs_$routerId").apply()
+    }
+
     private fun persistDeviceHistory(
         routerId: String,
         items: List<com.personal.netcontrol.data.model.ConnectedDevice>

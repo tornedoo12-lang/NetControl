@@ -649,5 +649,9 @@ data class CgnatCheckResult(
 
 sealed class DriverResult<out T> {
     data class Success<T>(val data: T) : DriverResult<T>()
-    data class Error(val message: String, val detail: String = "") : DriverResult<Nothing>()
+    data class Error(
+        val message: String,
+        val detail: String = "",
+        val httpCode: Int? = null
+    ) : DriverResult<Nothing>()
 }

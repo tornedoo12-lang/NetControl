@@ -151,6 +151,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissNewDevicesAlert() {
+        val routerId = _uiState.value.activeRouter?.id.orEmpty()
+        if (routerId.isNotBlank()) store.clearPendingNewDevices(routerId)
         _uiState.update { it.copy(newlyDetectedDevices = emptyList()) }
     }
 
@@ -438,24 +440,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is DriverResult.Error -> errorCard("dsl", r.message)
                 }
                 when (val r = safeDriverCall("devices") { d.getConnectedDevices() }) {
-                    is DriverResult.Success -> {
-                        val prevKnown = if (routerId.isNotBlank()) {
-                            runCatching { store.loadDeviceHistory(routerId).map { it.macAddress.lowercase() }.toSet() }.getOrDefault(emptySet())
-                        } else emptySet()
-                        val newDevs = if (prevKnown.isNotEmpty()) {
-                            r.data.filter { it.isActive && it.macAddress.isNotBlank() && it.macAddress.lowercase() !in prevKnown }
-                        } else emptyList()
-                        val mergedHistory = if (routerId.isNotBlank()) {
-                            runCatching { store.mergeDeviceHistory(routerId, r.data) }.getOrNull()
-                        } else null
-                        _uiState.update {
-                            it.copy(
-                                devices = r.data,
-                                deviceHistory = mergedHistory ?: it.deviceHistory,
-                                newlyDetectedDevices = (it.newlyDetectedDevices + newDevs).distinctBy { d -> d.macAddress.lowercase() }
-                            )
-                        }
-                    }
+                    is DriverResult.Success -> applyDevicesWithNewDetection(routerId, r.data)
                     is DriverResult.Error -> errorCard("devices", r.message)
                 }
                 when (val r = safeDriverCall("blocked") { d.getBlockedMacs() }) {
@@ -486,26 +471,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun applyDevicesWithNewDetection(routerId: String, onlineDevices: List<ConnectedDevice>) {
+        val prevKnown = if (routerId.isNotBlank()) {
+            runCatching { store.loadDeviceHistory(routerId).map { it.macAddress.lowercase() }.toSet() }.getOrDefault(emptySet())
+        } else emptySet()
+        val newDevs = if (prevKnown.isNotEmpty()) {
+            onlineDevices.filter { it.isActive && it.macAddress.isNotBlank() && it.macAddress.lowercase() !in prevKnown }
+        } else emptyList()
+        val mergedHistory = if (routerId.isNotBlank()) {
+            runCatching { store.mergeDeviceHistory(routerId, onlineDevices) }.getOrNull()
+        } else null
+        val persistedPending = if (routerId.isNotBlank()) {
+            runCatching { store.loadPendingNewDevices(routerId) }.getOrDefault(emptyList())
+        } else emptyList()
+        val combinedPending = (persistedPending + _uiState.value.newlyDetectedDevices + newDevs)
+            .distinctBy { it.macAddress.lowercase() }
+        if (routerId.isNotBlank() && combinedPending.isNotEmpty()) {
+            runCatching { store.savePendingNewDevices(routerId, combinedPending) }
+        }
+        _uiState.update {
+            it.copy(
+                devices = onlineDevices,
+                deviceHistory = mergedHistory ?: it.deviceHistory,
+                newlyDetectedDevices = combinedPending
+            )
+        }
+    }
+
     fun refreshDevices() {
         val d = driver ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
             beginBusy()
-            val devs = d.getConnectedDevices()
-            val blk = d.getBlockedMacs()
-            val loadedDevs = (devs as? DriverResult.Success)?.data
-            val routerId = _uiState.value.activeRouter?.id.orEmpty()
-            val mergedHistory = if (loadedDevs != null && routerId.isNotBlank()) {
-                store.mergeDeviceHistory(routerId, loadedDevs)
-            } else null
-            _uiState.update { st ->
-                st.copy(
-                    devices = loadedDevs ?: st.devices,
-                    deviceHistory = mergedHistory ?: st.deviceHistory,
-                    blockedMacs = (blk as? DriverResult.Success)?.data ?: st.blockedMacs,
-                    diagnosticLogs = d.diagnosticLog
-                )
+            try {
+                val devs = safeDriverCall("devices") { d.getConnectedDevices() }
+                val blk = safeDriverCall("blocked") { d.getBlockedMacs() }
+                val loadedDevs = (devs as? DriverResult.Success)?.data
+                val routerId = _uiState.value.activeRouter?.id.orEmpty()
+                if (loadedDevs != null) {
+                    applyDevicesWithNewDetection(routerId, loadedDevs)
+                }
+                _uiState.update { st ->
+                    st.copy(
+                        blockedMacs = (blk as? DriverResult.Success)?.data ?: st.blockedMacs,
+                        diagnosticLogs = d.diagnosticLog
+                    )
+                }
+            } finally {
+                endBusy()
             }
-            endBusy()
         }
     }
 
