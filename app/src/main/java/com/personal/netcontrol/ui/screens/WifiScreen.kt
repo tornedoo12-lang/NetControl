@@ -87,7 +87,7 @@ fun WifiScreen(
     var isHidden by remember(activeBand) { mutableStateOf(activeBand.isHidden) }
     var wps by remember(activeBand) { mutableStateOf(activeBand.wpsEnabled) }
     var bandEnabled by remember(activeBand) { mutableStateOf(activeBand.enabled) }
-    var selectedChannel by remember(activeBand.band) { mutableStateOf(normalizeChannelChoice(activeBand.channel)) }
+    var selectedChannel by remember(bandIndex) { mutableStateOf(normalizeChannelChoice(activeBand.channel)) }
 
     var isScanningChannels by remember(bandIndex) { mutableStateOf(false) }
     var scanReport by remember(bandIndex) { mutableStateOf<ChannelScanReport?>(null) }

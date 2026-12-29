@@ -153,6 +153,61 @@ fun DataUsageScreen(
                 }
             }
         }
+
+        val wanUsage = state.routerWanUsage
+        if (wanUsage != null) {
+            item {
+                GlassCard(cornerRadius = 22.dp, contentPadding = 18.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            IconBadge(Icons.Rounded.Router, NcColors.CyanGlow, size = 40.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "استهلاك خط الراوتر (WAN)",
+                                    color = nc.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.5.sp
+                                )
+                                Text(
+                                    "منفصل عن استهلاك الهاتف${if (wanUsage.ifaceName.isNotBlank()) " • ${wanUsage.ifaceName}" else ""}",
+                                    color = nc.textSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("تنزيل (RX)", color = nc.textSecondary, fontSize = 11.sp)
+                                Text(formatBytes(wanUsage.rxBytes), color = NcColors.CyanGlow, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("رفع (TX)", color = nc.textSecondary, fontSize = 11.sp)
+                                Text(formatBytes(wanUsage.txBytes), color = NcColors.RoyalViolet, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            }
+                        }
+                        if (wanUsage.deltaRxBytes > 0L || wanUsage.deltaTxBytes > 0L) {
+                            Text(
+                                "منذ آخر قراءة: ↓ ${formatBytes(wanUsage.deltaRxBytes)} • ↑ ${formatBytes(wanUsage.deltaTxBytes)}",
+                                color = nc.textSecondary,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        when {
+                            wanUsage.rebootDetected -> Text(
+                                "↻ تم رصد إعادة تشغيل الراوتر (تصفير العدادات).",
+                                color = NcColors.WarningAmber,
+                                fontSize = 11.sp
+                            )
+                            wanUsage.wrapDetected -> Text(
+                                "↻ تم احتساب التفاف عداد 32-bit تلقائياً.",
+                                color = NcColors.SkyBlue,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showQuotaDialog) {

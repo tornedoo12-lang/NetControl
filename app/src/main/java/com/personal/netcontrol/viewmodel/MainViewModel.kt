@@ -31,6 +31,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 
+data class RouterWanUsageUi(
+    val rxBytes: Long = 0L,
+    val txBytes: Long = 0L,
+    val deltaRxBytes: Long = 0L,
+    val deltaTxBytes: Long = 0L,
+    val ifaceName: String = "",
+    val rebootDetected: Boolean = false,
+    val wrapDetected: Boolean = false,
+    val updatedAtMs: Long = 0L
+)
+
 data class AppUiState(
     val darkMode: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.DARK,
@@ -73,6 +84,7 @@ data class AppUiState(
     val mgmtServices: ManagementServiceStatus = ManagementServiceStatus(),
     val routerLogs: List<String> = emptyList(),
     val phoneUsage: PhoneUsageStats = PhoneUsageStats(),
+    val routerWanUsage: RouterWanUsageUi? = null,
     val quotaGb: Double = 140.0,
     val isBusy: Boolean = false,
     val feedbackMessage: String? = null,
@@ -1109,6 +1121,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val stats = runCatching { NetworkTools.getPhoneMonthlyUsage(getApplication()) }
                 .getOrDefault(PhoneUsageStats())
             _uiState.update { it.copy(phoneUsage = stats) }
+
+            val d = driver
+            val routerId = _uiState.value.activeRouter?.id.orEmpty()
+            if (d != null && routerId.isNotBlank() && _uiState.value.isConnected) {
+                val r = runCatching { d.getWanTrafficCounters() }.getOrNull()
+                val counters = (r as? DriverResult.Success)?.data
+                if (counters != null) {
+                    val now = System.currentTimeMillis()
+                    val prev = store.loadRouterTrafficSnapshot(routerId)
+                    val delta = if (prev != null) {
+                        com.personal.netcontrol.data.driver.TrafficUsageLogic.computeDelta(
+                            prevRx = prev.prevRx,
+                            prevTx = prev.prevTx,
+                            currRx = counters.bytesReceived,
+                            currTx = counters.bytesSent
+                        )
+                    } else null
+                    store.saveRouterTrafficSnapshot(
+                        routerId = routerId,
+                        prevRx = counters.bytesReceived,
+                        prevTx = counters.bytesSent,
+                        updatedAtMs = now,
+                        ifaceName = counters.ifaceName
+                    )
+                    _uiState.update {
+                        it.copy(
+                            routerWanUsage = RouterWanUsageUi(
+                                rxBytes = counters.bytesReceived,
+                                txBytes = counters.bytesSent,
+                                deltaRxBytes = delta?.deltaRx ?: 0L,
+                                deltaTxBytes = delta?.deltaTx ?: 0L,
+                                ifaceName = counters.ifaceName,
+                                rebootDetected = delta?.rebootDetected == true,
+                                wrapDetected = delta?.wrapDetected == true,
+                                updatedAtMs = now
+                            )
+                        )
+                    }
+                }
+            }
         }
     }
 

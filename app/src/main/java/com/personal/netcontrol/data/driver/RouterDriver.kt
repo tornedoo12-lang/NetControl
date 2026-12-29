@@ -22,6 +22,8 @@ interface RouterDriver {
     suspend fun updateDnsConfig(config: DnsConfig): DriverResult<Unit>
     suspend fun getPppoeConfig(): DriverResult<PppoeConfig>
     suspend fun updatePppoeConfig(config: PppoeConfig): DriverResult<Unit>
+    suspend fun getWanTrafficCounters(): DriverResult<TrafficUsageLogic.TrafficCounters?> =
+        DriverResult.Success(null)
 
     // Extended full router features
     suspend fun getDdnsConfig(): DriverResult<DdnsConfig>

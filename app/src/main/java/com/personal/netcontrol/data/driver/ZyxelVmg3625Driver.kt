@@ -2866,6 +2866,12 @@ class ZyxelVmg3625Driver(
         )
     }
 
+    override suspend fun getWanTrafficCounters(): DriverResult<TrafficUsageLogic.TrafficCounters?> {
+        val ts = fetchOid("Traffic_Status") ?: return DriverResult.Success(null)
+        val preferredName = cachedWanObj?.optString("Name")?.takeIf { it.isNotBlank() }
+        return DriverResult.Success(TrafficUsageLogic.parseTrafficCounters(ts, preferredName))
+    }
+
     override suspend fun updatePppoeConfig(config: PppoeConfig): DriverResult<Unit> {
         val payload = JSONObject().apply {
             cachedWanObj?.optString("Name")?.takeIf { it.isNotBlank() }?.let { put("Name", it) }
