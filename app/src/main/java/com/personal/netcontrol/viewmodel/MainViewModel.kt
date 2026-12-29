@@ -61,10 +61,13 @@ data class AppUiState(
     val natRules: List<PortForwardRule> = emptyList(),
     val lanDhcpConfig: LanDhcpConfig = LanDhcpConfig(),
     val staticLeases: List<StaticDhcpLease> = emptyList(),
+    val lanDhcpLoaded: Boolean = false,
     val firewallConfig: FirewallConfig = FirewallConfig(),
+    val firewallLoaded: Boolean = false,
     val parentalRules: List<ParentalRule> = emptyList(),
     val localDnsEntries: List<LocalDnsEntry> = emptyList(),
     val systemTimeConfig: SystemTimeConfig = SystemTimeConfig(),
+    val systemTimeLoaded: Boolean = false,
     val mgmtServices: ManagementServiceStatus = ManagementServiceStatus(),
     val routerLogs: List<String> = emptyList(),
     val phoneUsage: PhoneUsageStats = PhoneUsageStats(),
@@ -373,6 +376,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isConnected = false,
                     overview = null,
+                    firewallLoaded = false,
+                    lanDhcpLoaded = false,
+                    systemTimeLoaded = false,
+                    cardErrors = emptyMap(),
                     diagnosticLogs = d?.diagnosticLog ?: it.diagnosticLogs,
                     feedbackMessage = if (showToast) "تم تسجيل الخروج من الراوتر بنجاح — يمكنك الدخول الآن من أي مكان آخر" else null
                 )
@@ -389,6 +396,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isConnected = false,
                     overview = null,
+                    firewallLoaded = false,
+                    lanDhcpLoaded = false,
+                    systemTimeLoaded = false,
+                    cardErrors = emptyMap(),
                     diagnosticLogs = d?.diagnosticLog ?: it.diagnosticLogs,
                     feedbackMessage = "تم تحرير الجلسة! يمكنك الآن تسجيل الدخول في صفحة الراوتر دون خطأ Duplicated login."
                 )
@@ -404,53 +415,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 _uiState.update { it.copy(cardErrors = emptyMap()) }
                 val routerId = _uiState.value.activeRouter?.id.orEmpty()
-                coroutineScope {
-                    val ovA = async { safeDriverCall("overview") { d.getOverview() } }
-                    val devA = async { safeDriverCall("devices") { d.getConnectedDevices() } }
-                    val blkA = async { safeDriverCall("blocked") { d.getBlockedMacs() } }
-                    val w24A = async { safeDriverCall("wifi24") { d.getWifiConfig("2.4GHz") } }
-                    val w5A = async { safeDriverCall("wifi5") { d.getWifiConfig("5GHz") } }
-                    val dslA = async { safeDriverCall("dsl") { d.getDslLineInfo() } }
-                    val dnsA = async { safeDriverCall("dns") { d.getDnsConfig() } }
-                    val pppA = async { safeDriverCall("pppoe") { d.getPppoeConfig() } }
 
-                    when (val r = ovA.await()) {
-                        is DriverResult.Success -> _uiState.update { it.copy(overview = r.data) }
-                        is DriverResult.Error -> errorCard("overview", r.message)
+                // Ordered core-first reads (Zyxel V550 single-session server handles sequential calls cleanly;
+                // status/xDSL/lanhosts/Wi-Fi populate first before touching oid=wan).
+                when (val r = safeDriverCall("overview") { d.getOverview() }) {
+                    is DriverResult.Success -> _uiState.update { it.copy(overview = r.data) }
+                    is DriverResult.Error -> errorCard("overview", r.message)
+                }
+                when (val r = safeDriverCall("dsl") { d.getDslLineInfo() }) {
+                    is DriverResult.Success -> _uiState.update { it.copy(dslInfo = r.data) }
+                    is DriverResult.Error -> errorCard("dsl", r.message)
+                }
+                when (val r = safeDriverCall("devices") { d.getConnectedDevices() }) {
+                    is DriverResult.Success -> {
+                        val mergedHistory = if (routerId.isNotBlank()) {
+                            runCatching { store.mergeDeviceHistory(routerId, r.data) }.getOrNull()
+                        } else null
+                        _uiState.update { it.copy(devices = r.data, deviceHistory = mergedHistory ?: it.deviceHistory) }
                     }
-                    when (val r = devA.await()) {
-                        is DriverResult.Success -> {
-                            val mergedHistory = if (routerId.isNotBlank()) {
-                                runCatching { store.mergeDeviceHistory(routerId, r.data) }.getOrNull()
-                            } else null
-                            _uiState.update { it.copy(devices = r.data, deviceHistory = mergedHistory ?: it.deviceHistory) }
-                        }
-                        is DriverResult.Error -> errorCard("devices", r.message)
-                    }
-                    when (val r = blkA.await()) {
-                        is DriverResult.Success -> _uiState.update { it.copy(blockedMacs = r.data) }
-                        is DriverResult.Error -> errorCard("blocked", r.message)
-                    }
-                    when (val r = w24A.await()) {
-                        is DriverResult.Success -> _uiState.update { it.copy(wifi24 = r.data) }
-                        is DriverResult.Error -> errorCard("wifi24", r.message)
-                    }
-                    when (val r = w5A.await()) {
-                        is DriverResult.Success -> _uiState.update { it.copy(wifi5 = r.data) }
-                        is DriverResult.Error -> errorCard("wifi5", r.message)
-                    }
-                    when (val r = dslA.await()) {
-                        is DriverResult.Success -> _uiState.update { it.copy(dslInfo = r.data) }
-                        is DriverResult.Error -> errorCard("dsl", r.message)
-                    }
-                    when (val r = dnsA.await()) {
-                        is DriverResult.Success -> _uiState.update { it.copy(dnsConfig = r.data) }
-                        is DriverResult.Error -> errorCard("dns", r.message)
-                    }
-                    when (val r = pppA.await()) {
-                        is DriverResult.Success -> _uiState.update { it.copy(pppoeConfig = r.data) }
-                        is DriverResult.Error -> errorCard("pppoe", r.message)
-                    }
+                    is DriverResult.Error -> errorCard("devices", r.message)
+                }
+                when (val r = safeDriverCall("blocked") { d.getBlockedMacs() }) {
+                    is DriverResult.Success -> _uiState.update { it.copy(blockedMacs = r.data) }
+                    is DriverResult.Error -> errorCard("blocked", r.message)
+                }
+                when (val r = safeDriverCall("wifi24") { d.getWifiConfig("2.4GHz") }) {
+                    is DriverResult.Success -> _uiState.update { it.copy(wifi24 = r.data) }
+                    is DriverResult.Error -> errorCard("wifi24", r.message)
+                }
+                when (val r = safeDriverCall("wifi5") { d.getWifiConfig("5GHz") }) {
+                    is DriverResult.Success -> _uiState.update { it.copy(wifi5 = r.data) }
+                    is DriverResult.Error -> errorCard("wifi5", r.message)
+                }
+                // Secondary oid=wan reads run last so a wan failure never blocks core dashboard data
+                when (val r = safeDriverCall("dns") { d.getDnsConfig() }) {
+                    is DriverResult.Success -> _uiState.update { it.copy(dnsConfig = r.data) }
+                    is DriverResult.Error -> errorCard("dns", r.message)
+                }
+                when (val r = safeDriverCall("pppoe") { d.getPppoeConfig() }) {
+                    is DriverResult.Success -> _uiState.update { it.copy(pppoeConfig = r.data) }
+                    is DriverResult.Error -> errorCard("pppoe", r.message)
                 }
                 _uiState.update { it.copy(diagnosticLogs = d.diagnosticLog) }
             } finally {
@@ -746,31 +750,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadLanDhcp() {
         val d = driver ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
             beginBusy()
-            val cfg = d.getLanDhcpConfig()
-            val leases = d.getStaticDhcpLeases()
-            _uiState.update { st ->
-                st.copy(
-                    lanDhcpConfig = (cfg as? DriverResult.Success)?.data ?: st.lanDhcpConfig,
-                    staticLeases = (leases as? DriverResult.Success)?.data ?: st.staticLeases
-                )
+            try {
+                val cfg = safeDriverCall("lan_dhcp") { d.getLanDhcpConfig() }
+                val leases = safeDriverCall("static_dhcp") { d.getStaticDhcpLeases() }
+                _uiState.update { st ->
+                    val nextErrors = st.cardErrors.toMutableMap()
+                    when (cfg) {
+                        is DriverResult.Success -> nextErrors.remove("lan_dhcp")
+                        is DriverResult.Error -> nextErrors["lan_dhcp"] = cfg.message
+                    }
+                    st.copy(
+                        lanDhcpConfig = (cfg as? DriverResult.Success)?.data ?: st.lanDhcpConfig,
+                        lanDhcpLoaded = cfg is DriverResult.Success,
+                        staticLeases = (leases as? DriverResult.Success)?.data ?: st.staticLeases,
+                        cardErrors = nextErrors,
+                        diagnosticLogs = d.diagnosticLog
+                    )
+                }
+            } finally {
+                endBusy()
             }
-            endBusy()
         }
     }
 
     fun saveLanDhcp(config: LanDhcpConfig) {
         val d = driver ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        if (!_uiState.value.lanDhcpLoaded) {
+            _uiState.update { it.copy(errorMessage = "لا يمكن حفظ إعدادات LAN/DHCP قبل نجاح قراءتها من الراوتر.") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
             beginBusy()
-            when (val r = d.updateLanDhcpConfig(config)) {
-                is DriverResult.Success -> _uiState.update {
-                    it.copy(lanDhcpConfig = config, feedbackMessage = "تم حفظ إعدادات LAN / DHCP")
+            try {
+                when (val r = d.updateLanDhcpConfig(config)) {
+                    is DriverResult.Success -> _uiState.update {
+                        it.copy(lanDhcpConfig = config, feedbackMessage = "تم حفظ إعدادات LAN / DHCP", diagnosticLogs = d.diagnosticLog)
+                    }
+                    is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message, diagnosticLogs = d.diagnosticLog) }
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
+            } finally {
+                endBusy()
             }
-            endBusy()
         }
     }
 
@@ -806,27 +828,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadFirewall() {
         val d = driver ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
             beginBusy()
-            val r = d.getFirewallConfig()
-            _uiState.update { st ->
-                st.copy(firewallConfig = (r as? DriverResult.Success)?.data ?: st.firewallConfig)
+            try {
+                val r = safeDriverCall("firewall") { d.getFirewallConfig() }
+                _uiState.update { st ->
+                    val nextErrors = st.cardErrors.toMutableMap()
+                    when (r) {
+                        is DriverResult.Success -> nextErrors.remove("firewall")
+                        is DriverResult.Error -> nextErrors["firewall"] = r.message
+                    }
+                    st.copy(
+                        firewallConfig = (r as? DriverResult.Success)?.data ?: st.firewallConfig,
+                        firewallLoaded = r is DriverResult.Success,
+                        cardErrors = nextErrors,
+                        errorMessage = (r as? DriverResult.Error)?.message,
+                        diagnosticLogs = d.diagnosticLog
+                    )
+                }
+            } finally {
+                endBusy()
             }
-            endBusy()
         }
     }
 
     fun saveFirewall(config: FirewallConfig) {
         val d = driver ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        if (!_uiState.value.firewallLoaded) {
+            _uiState.update { it.copy(errorMessage = "لا يمكن حفظ إعدادات الحماية قبل نجاح قراءتها من الراوتر.") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
             beginBusy()
-            when (val r = d.updateFirewallConfig(config)) {
-                is DriverResult.Success -> _uiState.update {
-                    it.copy(firewallConfig = config, feedbackMessage = "تم حفظ إعدادات الجدار الناري وQoS")
+            try {
+                when (val r = d.updateFirewallConfig(config)) {
+                    is DriverResult.Success -> _uiState.update {
+                        it.copy(firewallConfig = config, feedbackMessage = "تم حفظ إعدادات الجدار الناري وQoS", diagnosticLogs = d.diagnosticLog)
+                    }
+                    is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message, diagnosticLogs = d.diagnosticLog) }
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
+            } finally {
+                endBusy()
             }
-            endBusy()
         }
     }
 
@@ -916,33 +959,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadSystemInfoAndLogs() {
         val d = driver ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
             beginBusy()
-            val t = d.getSystemTimeConfig()
-            val m = d.getManagementServices()
-            val l = d.getRouterLogs()
-            _uiState.update { st ->
-                st.copy(
-                    systemTimeConfig = (t as? DriverResult.Success)?.data ?: st.systemTimeConfig,
-                    mgmtServices = (m as? DriverResult.Success)?.data ?: st.mgmtServices,
-                    routerLogs = (l as? DriverResult.Success)?.data ?: st.routerLogs
-                )
+            try {
+                val t = safeDriverCall("system_time") { d.getSystemTimeConfig() }
+                val m = safeDriverCall("mgmt_srv") { d.getManagementServices() }
+                val l = safeDriverCall("router_logs") { d.getRouterLogs() }
+                _uiState.update { st ->
+                    val nextErrors = st.cardErrors.toMutableMap()
+                    when (t) {
+                        is DriverResult.Success -> nextErrors.remove("system_time")
+                        is DriverResult.Error -> nextErrors["system_time"] = t.message
+                    }
+                    st.copy(
+                        systemTimeConfig = (t as? DriverResult.Success)?.data ?: st.systemTimeConfig,
+                        systemTimeLoaded = t is DriverResult.Success,
+                        mgmtServices = (m as? DriverResult.Success)?.data ?: st.mgmtServices,
+                        routerLogs = (l as? DriverResult.Success)?.data ?: st.routerLogs,
+                        cardErrors = nextErrors,
+                        diagnosticLogs = d.diagnosticLog
+                    )
+                }
+            } finally {
+                endBusy()
             }
-            endBusy()
         }
     }
 
     fun saveSystemTime(config: SystemTimeConfig) {
         val d = driver ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        if (!_uiState.value.systemTimeLoaded) {
+            _uiState.update { it.copy(errorMessage = "لا يمكن حفظ إعدادات الوقت قبل نجاح قراءتها من الراوتر.") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
             beginBusy()
-            when (val r = d.updateSystemTimeConfig(config)) {
-                is DriverResult.Success -> _uiState.update {
-                    it.copy(systemTimeConfig = config, feedbackMessage = "تم تحديث إعدادات الوقت وNTP")
+            try {
+                when (val r = d.updateSystemTimeConfig(config)) {
+                    is DriverResult.Success -> _uiState.update {
+                        it.copy(systemTimeConfig = config, feedbackMessage = "تم تحديث إعدادات الوقت وNTP", diagnosticLogs = d.diagnosticLog)
+                    }
+                    is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message, diagnosticLogs = d.diagnosticLog) }
                 }
-                is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
+            } finally {
+                endBusy()
             }
-            endBusy()
         }
     }
 

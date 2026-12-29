@@ -139,4 +139,76 @@ class FixtureSanitizerUnitTest {
         )
         assertFalse(JSONObject(bundle).has("sanitizedLogs"))
     }
+
+    @Test
+    fun sessionKeyAndCsrfJsonFieldsAreRedacted() {
+        val raw = JSONObject()
+            .put("sessionkey", "zNy4c0BnRz2v4727L30SuZ5Vl2uKSKdh")
+            .put("SessionKey", "AbCdEfGhIjKlMnOpQrStUvWxYz012345")
+            .put("CSRFToken", "csrf_secret_987654")
+            .put("authUrl", "https://192.168.1.1/cgi-bin/DAL?oid=status&sessionkey=SECRET_SK_999")
+            .put("modelName", "VMG3625-T50B")
+        val clean = FixtureSanitizer.sanitizeJson(raw).toString()
+        assertFalse(clean.contains("zNy4c0BnRz2v4727L30SuZ5Vl2uKSKdh"))
+        assertFalse(clean.contains("AbCdEfGhIjKlMnOpQrStUvWxYz012345"))
+        assertFalse(clean.contains("csrf_secret_987654"))
+        assertFalse(clean.contains("SECRET_SK_999"))
+        assertTrue(clean.contains("VMG3625-T50B"))
+    }
+
+    @Test
+    fun ipv6AddressesAreCompletelyScrubbed() {
+        val raw = JSONObject()
+            .put("ipv6Global", "2001:db8:85a3:0000:0000:8a2e:0370:7334")
+            .put("ipv6LinkLocal", "fe80::1a2b:3c4d:5e6f")
+            .put("note", "peer=2a00:1450:4001:812::200e connected")
+        val clean = FixtureSanitizer.sanitizeJson(raw).toString()
+        assertFalse(clean.contains("2001:db8"))
+        assertFalse(clean.contains("fe80::"))
+        assertFalse(clean.contains("2a00:1450"))
+        assertTrue(clean.contains("<IPV6>"))
+    }
+
+    @Test
+    fun pureDigitBareMacInsideMacKeyIsReplaced() {
+        val raw = JSONObject().put("macAddress", "001122334455")
+        val clean = FixtureSanitizer.sanitizeJson(raw).getString("macAddress")
+        assertFalse(clean.contains("001122334455"))
+        assertTrue(isAllowedSanitizedMac(clean))
+    }
+
+    @Test
+    fun privateLanIpsStayPrivateWhilePublicAndCgnatAreRedacted() {
+        val raw = JSONObject()
+            .put("gw", "192.168.1.1")
+            .put("client10", "10.0.0.42")
+            .put("client172", "172.16.5.9")
+            .put("boundary172Public", "172.32.0.1")
+            .put("cgnatLow", "100.64.0.1")
+            .put("cgnatHigh", "100.127.255.254")
+            .put("publicIp", "41.33.88.12")
+        val clean = FixtureSanitizer.sanitizeJson(raw)
+        assertEquals("192.168.1.1", clean.getString("gw"))
+        assertTrue(isAllowedIpv4(clean.getString("client10")))
+        assertTrue(isAllowedIpv4(clean.getString("client172")))
+        assertEquals("<PUBLIC_IP>", clean.getString("boundary172Public"))
+        assertEquals("<PUBLIC_IP>", clean.getString("cgnatLow"))
+        assertEquals("<PUBLIC_IP>", clean.getString("cgnatHigh"))
+        assertEquals("<PUBLIC_IP>", clean.getString("publicIp"))
+    }
+
+    @Test
+    fun unstructuredLogSanitizerDropsAllSensitiveKeywords() {
+        val lines = listOf(
+            "login success user=admin",
+            "password mismatch",
+            "sessionkey=abc123 rotated",
+            "sta mac=AA11BB22CC33 joined",
+            "dns server changed to 1.1.1.1",
+            "Link up 40957 kbps"
+        )
+        val out = FixtureSanitizer.sanitizeLogLines(lines)
+        assertEquals(1, out.size)
+        assertEquals("Link up 40957 kbps", out[0])
+    }
 }

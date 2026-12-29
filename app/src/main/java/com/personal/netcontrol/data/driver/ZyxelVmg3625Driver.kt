@@ -5,6 +5,8 @@ import com.personal.netcontrol.data.model.*
 import com.personal.netcontrol.data.storage.SecureStore
 import com.personal.netcontrol.tools.NetworkTools
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import okhttp3.MediaType.Companion.toMediaType
@@ -78,13 +80,22 @@ class ZyxelVmg3625Driver(
     private val oidCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry>()
     private val cacheTtlMs = 4_000L
 
+    // Single serialized session owner: prevents concurrent requests from crashing Zyxel's embedded HTTP server
+    private val requestMutex = Mutex()
+    private val reloginMutex = Mutex()
+    @Volatile
+    private var lastReloginAttemptMs: Long = 0L
+    @Volatile
+    private var chScanUnauthorized: Boolean = false
+
     private val logs = java.util.Collections.synchronizedList(mutableListOf<String>())
     override val diagnosticLog: List<String> get() = synchronized(logs) { logs.toList() }
 
     private fun log(msg: String) {
+        val safe = redactSecrets(msg)
         synchronized(logs) {
             if (logs.size > 100) logs.removeAt(0)
-            logs.add(msg)
+            logs.add(safe)
         }
     }
 
@@ -157,12 +168,12 @@ class ZyxelVmg3625Driver(
 
     private fun redactSecrets(text: String): String {
         val withoutUrlKeys = text.replace(
-            Regex("(sessionkey=)[^&\\s\"']+", RegexOption.IGNORE_CASE),
-            "$1***"
+            Regex("(sessionkey|csrftoken|csrf|token|auth|pass|pwd)=[^&\\s\"']+", RegexOption.IGNORE_CASE),
+            "$1=***"
         )
         return withoutUrlKeys.replace(
             Regex(
-                "\"(wifiPassword|PreSharedKey|X_ZYXEL_Passphrase|Password|Input_Passwd|KeyPassphrase|PSK|psk_value|PskDisplay|AutoGenPSKValue|RadiusSecret|pppPassword|pppUsername|wpaPskKey|WPAPSK|passphrase|secret|SerialNumber)\"\\s*:\\s*\"[^\"]*\"",
+                "\"(sessionkey|SessionKey|CSRFToken|csrf_token|Cookie|token|wifiPassword|PreSharedKey|X_ZYXEL_Passphrase|Password|Input_Passwd|KeyPassphrase|PSK|psk_value|PskDisplay|AutoGenPSKValue|RadiusSecret|pppPassword|pppUsername|wpaPskKey|WPAPSK|passphrase|secret|SerialNumber)\"\\s*:\\s*\"[^\"]*\"",
                 RegexOption.IGNORE_CASE
             ),
             "\"$1\":\"***\""
@@ -238,145 +249,183 @@ class ZyxelVmg3625Driver(
         encryptPayload: Boolean = true,
         verboseLog: Boolean = true
     ): DriverResult<JSONObject> = withContext(Dispatchers.IO) {
-        val upperMethod = method.uppercase()
-        val maxAttempts = if (upperMethod == "GET") 2 else 1
-        var lastError: Throwable? = null
+        requestMutex.withLock {
+            val upperMethod = method.uppercase()
+            val maxAttempts = if (upperMethod == "GET") 2 else 1
+            var lastError: Throwable? = null
 
-        for (attempt in 1..maxAttempts) {
-            try {
-                val targetUrl = if (useSession) urlWithSession(path) else "$baseUrl$path"
-                val builder = Request.Builder()
+            for (attempt in 1..maxAttempts) {
+                try {
+                    val targetUrl = if (useSession) urlWithSession(path) else "$baseUrl$path"
+                    val builder = Request.Builder()
+                        .url(targetUrl)
+                        .header("Accept", "application/json, text/plain, */*")
+                        .header("X-Requested-With", "XMLHttpRequest")
+                        .header("Referer", "$baseUrl/")
+                        .header("Origin", baseUrl)
+
+                    if (useSession && upperMethod in setOf("POST", "PUT", "DELETE")) {
+                        sessionKey?.takeIf { it.isNotBlank() }?.let { sk ->
+                            builder.header("CSRFToken", sk)
+                        }
+                    }
+
+                    val bodyObj = if (payload != null) {
+                        val key = aesKey
+                        if (encryptPayload && useAesEncryption && key != null) {
+                            encryptAes(payload.toString(), key)
+                        } else payload
+                    } else null
+
+                    when (upperMethod) {
+                        "GET" -> builder.get()
+                        "POST" -> builder.post((bodyObj?.toString() ?: "{}").toRequestBody(jsonMedia))
+                        "PUT" -> builder.put((bodyObj?.toString() ?: "{}").toRequestBody(jsonMedia))
+                        "DELETE" -> builder.delete()
+                        else -> builder.get()
+                    }
+
+                    client.newCall(builder.build()).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        val decrypted = decryptIfNeeded(raw)
+                        if (resp.isSuccessful) {
+                            maybeUpdateSessionKey(decrypted)
+                        }
+                        val wasEncrypted = raw.contains("\"content\"") && raw.contains("\"iv\"")
+                        if (verboseLog) {
+                            log("$upperMethod $path -> HTTP ${resp.code} (enc=$wasEncrypted) ${redactSecrets(decrypted.toString()).take(220)}")
+                        }
+                        if (!resp.isSuccessful) {
+                            val readable = redactSecrets(
+                                if (decrypted.length() > 0) decrypted.toString() else raw
+                            ).take(220)
+                            return@withLock DriverResult.Error("HTTP ${resp.code} على $path", readable)
+                        }
+                        val obj0 = extractArray(decrypted).optJSONObject(0)
+                        val zcfgResult = listOf(
+                            decrypted.optString("result", ""),
+                            decrypted.optString("ret", ""),
+                            decrypted.optString("Ret", ""),
+                            obj0?.optString("Ret", "").orEmpty(),
+                            obj0?.optString("ret", "").orEmpty(),
+                            obj0?.optString("result", "").orEmpty()
+                        ).firstOrNull { it.isNotBlank() }.orEmpty().trim()
+                        if (upperMethod in setOf("POST", "PUT", "DELETE") &&
+                            zcfgResult.startsWith("ZCFG_", ignoreCase = true) &&
+                            !zcfgResult.equals("ZCFG_SUCCESS", ignoreCase = true)
+                        ) {
+                            val replyMsg = decrypted.optString("ReplyMsg", obj0?.optString("ReplyMsg", "").orEmpty()).trim()
+                            val detail = if (replyMsg.isNotBlank()) "$zcfgResult ($replyMsg)" else zcfgResult
+                            val readable = redactSecrets(decrypted.toString()).take(220)
+                            return@withLock DriverResult.Error("رفض الراوتر التعديل: $detail", readable)
+                        }
+                        return@withLock DriverResult.Success(decrypted)
+                    }
+                } catch (e: Throwable) {
+                    lastError = e
+                    val isTransientTimeout = e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException
+                    if (attempt < maxAttempts && isTransientTimeout) {
+                        log("$upperMethod $path timeout — retrying once...")
+                        kotlinx.coroutines.delay(350)
+                        continue
+                    }
+                    break
+                }
+            }
+            val errDetail = lastError?.message.orEmpty().ifBlank { lastError?.javaClass?.simpleName.orEmpty() }
+            log("$method $path FAILED: $errDetail")
+            val isSingleOid = path.contains("oid=")
+            val userMsg = if (isSingleOid) {
+                "فشل طلب القسم ($path): $errDetail"
+            } else {
+                "تعذر الاتصال بـ $effectiveHost"
+            }
+            DriverResult.Error(userMsg, errDetail)
+        }
+    }
+
+    private suspend fun fetchCgiRawText(path: String): String? = withContext(Dispatchers.IO) {
+        requestMutex.withLock {
+            runCatching {
+                val targetUrl = urlWithSession(path)
+                val req = Request.Builder()
                     .url(targetUrl)
                     .header("Accept", "application/json, text/plain, */*")
                     .header("X-Requested-With", "XMLHttpRequest")
                     .header("Referer", "$baseUrl/")
                     .header("Origin", baseUrl)
+                    .get()
+                    .build()
 
-                if (useSession && upperMethod in setOf("POST", "PUT", "DELETE")) {
-                    sessionKey?.takeIf { it.isNotBlank() }?.let { sk ->
-                        builder.header("CSRFToken", sk)
-                    }
-                }
-
-                val bodyObj = if (payload != null) {
-                    val key = aesKey
-                    if (encryptPayload && useAesEncryption && key != null) {
-                        encryptAes(payload.toString(), key)
-                    } else payload
-                } else null
-
-                when (upperMethod) {
-                    "GET" -> builder.get()
-                    "POST" -> builder.post((bodyObj?.toString() ?: "{}").toRequestBody(jsonMedia))
-                    "PUT" -> builder.put((bodyObj?.toString() ?: "{}").toRequestBody(jsonMedia))
-                    "DELETE" -> builder.delete()
-                    else -> builder.get()
-                }
-
-                client.newCall(builder.build()).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
-                    val decrypted = decryptIfNeeded(raw)
-                    if (resp.isSuccessful) {
-                        maybeUpdateSessionKey(decrypted)
+                client.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty().trim()
+                    if (!resp.isSuccessful) {
+                        log("CGI $path -> HTTP ${resp.code}")
+                        return@withLock null
                     }
                     val wasEncrypted = raw.contains("\"content\"") && raw.contains("\"iv\"")
-                    if (verboseLog) {
-                        log("$upperMethod $path -> HTTP ${resp.code} (enc=$wasEncrypted) ${redactSecrets(decrypted.toString()).take(220)}")
-                    }
-                    if (!resp.isSuccessful) {
-                        val readable = redactSecrets(
-                            if (decrypted.length() > 0) decrypted.toString() else raw
-                        ).take(220)
-                        return@withContext DriverResult.Error("HTTP ${resp.code} على $path", readable)
-                    }
-                    val obj0 = extractArray(decrypted).optJSONObject(0)
-                    val zcfgResult = listOf(
-                        decrypted.optString("result", ""),
-                        decrypted.optString("ret", ""),
-                        decrypted.optString("Ret", ""),
-                        obj0?.optString("Ret", "").orEmpty(),
-                        obj0?.optString("ret", "").orEmpty(),
-                        obj0?.optString("result", "").orEmpty()
-                    ).firstOrNull { it.isNotBlank() }.orEmpty().trim()
-                    if (upperMethod in setOf("POST", "PUT", "DELETE") &&
-                        zcfgResult.startsWith("ZCFG_", ignoreCase = true) &&
-                        !zcfgResult.equals("ZCFG_SUCCESS", ignoreCase = true)
-                    ) {
-                        val replyMsg = decrypted.optString("ReplyMsg", obj0?.optString("ReplyMsg", "").orEmpty()).trim()
-                        val detail = if (replyMsg.isNotBlank()) "$zcfgResult ($replyMsg)" else zcfgResult
-                        val readable = redactSecrets(decrypted.toString()).take(220)
-                        return@withContext DriverResult.Error("رفض الراوتر التعديل: $detail", readable)
-                    }
-                    return@withContext DriverResult.Success(decrypted)
-                }
-            } catch (e: Throwable) {
-                lastError = e
-                val isTransientTimeout = e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException
-                if (attempt < maxAttempts && isTransientTimeout) {
-                    log("$upperMethod $path timeout — retrying once...")
-                    kotlinx.coroutines.delay(350)
-                    continue
-                }
-                break
-            }
-        }
-        log("$method $path FAILED: ${lastError?.message}")
-        DriverResult.Error("تعذر الاتصال بـ $effectiveHost", lastError?.message.orEmpty())
-    }
-
-    private suspend fun fetchCgiRawText(path: String): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val targetUrl = urlWithSession(path)
-            val req = Request.Builder()
-                .url(targetUrl)
-                .header("Accept", "application/json, text/plain, */*")
-                .header("X-Requested-With", "XMLHttpRequest")
-                .header("Referer", "$baseUrl/")
-                .header("Origin", baseUrl)
-                .get()
-                .build()
-
-            client.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty().trim()
-                if (!resp.isSuccessful) {
-                    log("CGI $path -> HTTP ${resp.code}")
-                    return@withContext null
-                }
-                val wasEncrypted = raw.contains("\"content\"") && raw.contains("\"iv\"")
-                if (raw.startsWith("{") || raw.startsWith("[")) {
-                    val obj = if (raw.startsWith("[")) {
-                        JSONObject().put("Object", JSONArray(raw))
-                    } else {
-                        decryptIfNeeded(raw)
-                    }
-                    maybeUpdateSessionKey(obj)
-                    log("CGI $path -> HTTP ${resp.code} (enc=$wasEncrypted)")
-                    val arr = extractArray(obj)
-                    if (arr.length() > 0) {
-                        val first = arr.optJSONObject(0)
-                        if (first != null && first.has("result")) {
-                            return@withContext first.optString("result", "")
+                    if (raw.startsWith("{") || raw.startsWith("[")) {
+                        val obj = if (raw.startsWith("[")) {
+                            JSONObject().put("Object", JSONArray(raw))
+                        } else {
+                            decryptIfNeeded(raw)
                         }
-                        return@withContext arr.toString()
+                        maybeUpdateSessionKey(obj)
+                        log("CGI $path -> HTTP ${resp.code} (enc=$wasEncrypted)")
+                        val arr = extractArray(obj)
+                        if (arr.length() > 0) {
+                            val first = arr.optJSONObject(0)
+                            if (first != null && first.has("result")) {
+                                return@withLock first.optString("result", "")
+                            }
+                            return@withLock arr.toString()
+                        }
+                        return@withLock obj.optString("result", obj.toString())
                     }
-                    return@withContext obj.optString("result", obj.toString())
+                    log("CGI $path -> HTTP ${resp.code} (plain len=${raw.length})")
+                    raw
                 }
-                log("CGI $path -> HTTP ${resp.code} (plain len=${raw.length})")
-                raw
+            }.getOrElse { e ->
+                log("CGI $path FAILED: ${e.message}")
+                null
             }
-        }.getOrElse { e ->
-            log("CGI $path FAILED: ${e.message}")
-            null
         }
     }
 
-    private suspend fun fetchOid(oid: String, force: Boolean = false): JSONObject? {
+    private suspend fun reloginOnce(staleSessionKey: String?): Boolean = reloginMutex.withLock {
+        val currentSk = sessionKey
+        // Another caller already renewed the session while we waited
+        if (!currentSk.isNullOrBlank() && currentSk != staleSessionKey) {
+            return@withLock true
+        }
+        val now = System.currentTimeMillis()
+        // Prevent login storms if the router genuinely rejects credentials or refuses sessions
+        if (now - lastReloginAttemptMs < 8_000L) {
+            log("relogin skipped (cooldown)")
+            return@withLock false
+        }
+        lastReloginAttemptMs = now
+        log("DAL 401 -> attempting single automatic re-login")
+        oidCache.clear()
+        store?.clearZyxelSession(profile.id)
+        val loginRes = performFreshLogin()
+        if (loginRes is DriverResult.Success) {
+            log("relogin OK")
+            true
+        } else {
+            log("relogin failed: ${(loginRes as? DriverResult.Error)?.message}")
+            false
+        }
+    }
+
+    private suspend fun fetchOid(oid: String, force: Boolean = false, allowRelogin: Boolean = true): JSONObject? {
         val now = System.currentTimeMillis()
         if (!force) {
             oidCache[oid]?.let {
                 if (now - it.timestampMs < cacheTtlMs) return it.data
             }
         }
+        val skBefore = sessionKey
         val r = rawRequest("GET", "/cgi-bin/DAL?oid=$oid", verboseLog = false)
         if (r is DriverResult.Success) {
             val resCode = r.data.optString("result", "ZCFG_SUCCESS")
@@ -389,9 +438,10 @@ class ZyxelVmg3625Driver(
             }
         } else if (r is DriverResult.Error) {
             log("OID[$oid] FAIL: ${r.message}")
-            if (r.message.contains("HTTP 401")) {
-                oidCache.clear()
-                store?.clearZyxelSession(profile.id)
+            if (r.message.contains("HTTP 401") && allowRelogin && profile.password.isNotBlank()) {
+                if (reloginOnce(skBefore)) {
+                    return fetchOid(oid, force = true, allowRelogin = false)
+                }
             }
         }
         return null
@@ -400,6 +450,7 @@ class ZyxelVmg3625Driver(
     override suspend fun connectAndLogin(): DriverResult<RouterOverview> = withContext(Dispatchers.IO) {
         logs.clear()
         oidCache.clear()
+        chScanUnauthorized = false
         log("Target: $baseUrl (mode=${if (isRemoteTarget) "REMOTE" else "LOCAL"})")
 
         if (profile.password.isBlank()) {
@@ -432,7 +483,7 @@ class ZyxelVmg3625Driver(
                     }
                 }
                 is DriverResult.Error -> {
-                    // HTTP response received (e.g. 401/403) -> session expired, safe to clear and re-login
+                    // HTTP response received (e.g. 401/403/504) -> session expired, safe to clear and re-login
                     if (checkOutcome.message.startsWith("HTTP ")) {
                         log("Saved session expired (${checkOutcome.message}), logging in fresh")
                         store.clearZyxelSession(profile.id)
@@ -449,6 +500,13 @@ class ZyxelVmg3625Driver(
             }
         }
 
+        when (val loginRes = performFreshLogin()) {
+            is DriverResult.Error -> loginRes
+            is DriverResult.Success -> getOverview()
+        }
+    }
+
+    private suspend fun performFreshLogin(): DriverResult<Unit> = withContext(Dispatchers.IO) {
         sessionKey = null
         aesKey = null
         useAesEncryption = false
@@ -505,7 +563,7 @@ class ZyxelVmg3625Driver(
                 val detail = loginResult.detail
                 val msg = when {
                     detail.contains("Duplicated login", true) ->
-                        "يوجد جلسة دخول مفتوحة على الراوتر بالفعل (Duplicated login). أغلق Chrome أو تطبيق راوتري وانتظر 1–3 دقائق ثم حاول مجدداً."
+                        "توجد جلسة دخول ما زالت مفتوحة على الراوتر (Duplicated login) — قد تكون جلستك السابقة من التطبيق أو من المتصفح. انتظر 1–3 دقائق ثم أعد المحاولة."
                     detail.contains("Invalid Username or Password", true) || detail.contains("Username or Password", true) ->
                         "اسم المستخدم أو كلمة المرور غير صحيحة على ($effectiveHost)."
                     detail.contains("Locked", true) ->
@@ -535,7 +593,7 @@ class ZyxelVmg3625Driver(
                     )
                 }
                 log("Login OK ($cachedModel / $cachedFirmware)")
-                getOverview()
+                DriverResult.Success(Unit)
             }
         }
     }
@@ -1435,35 +1493,51 @@ class ZyxelVmg3625Driver(
             log("RouterScan: current 5GHz ch=$currentChannelNum is DFS (52-140) — official Zyxel manual notes Channel Status scan is blocked on DFS channels")
         }
 
+        // Short-circuit if this account/firmware already refused WlChScan with HTTP 401
+        if (chScanUnauthorized) {
+            return@withContext DriverResult.Error(
+                "فحص القنوات من داخل الراوتر غير متاح لهذا الحساب أو الفيرموير (HTTP 401). يمكنك استخدام فحص الموبايل بدلاً منه."
+            )
+        }
+
         // Official VMG3625-T50B V550 Channel Status API (extracted verbatim from router app.js)
         suspend fun fetchWirelessJson(path: String, timeoutSec: Long = 30): String? = withContext(Dispatchers.IO) {
-            val scanClient = client.newBuilder()
-                .readTimeout(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
-                .build()
-            runCatching {
-                val req = Request.Builder()
-                    .url(urlWithSession(path))
-                    .header("Accept", "application/json, text/plain, */*")
-                    .header("X-Requested-With", "XMLHttpRequest")
-                    .header("Referer", "$baseUrl/")
-                    .header("Origin", baseUrl)
-                    .get()
+            if (chScanUnauthorized) return@withContext null
+            requestMutex.withLock {
+                if (chScanUnauthorized) return@withLock null
+                val scanClient = client.newBuilder()
+                    .readTimeout(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
                     .build()
-                scanClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        log("WlChScan [$path] HTTP ${resp.code}")
-                        return@use null
+                runCatching {
+                    val req = Request.Builder()
+                        .url(urlWithSession(path))
+                        .header("Accept", "application/json, text/plain, */*")
+                        .header("X-Requested-With", "XMLHttpRequest")
+                        .header("Referer", "$baseUrl/")
+                        .header("Origin", baseUrl)
+                        .get()
+                        .build()
+                    scanClient.newCall(req).execute().use { resp ->
+                        if (resp.code == 401) {
+                            chScanUnauthorized = true
+                            log("WlChScan [$path] HTTP 401 — treating as permission restriction (DAL session kept)")
+                            return@use null
+                        }
+                        if (!resp.isSuccessful) {
+                            log("WlChScan [$path] HTTP ${resp.code}")
+                            return@use null
+                        }
+                        val raw = resp.body?.string().orEmpty().trim()
+                        if (raw.startsWith("{") && raw.contains("\"content\"") && raw.contains("\"iv\"")) {
+                            val dec = decryptIfNeeded(raw)
+                            maybeUpdateSessionKey(dec)
+                            dec.toString()
+                        } else {
+                            raw
+                        }
                     }
-                    val raw = resp.body?.string().orEmpty().trim()
-                    if (raw.startsWith("{") && raw.contains("\"content\"") && raw.contains("\"iv\"")) {
-                        val dec = decryptIfNeeded(raw)
-                        maybeUpdateSessionKey(dec)
-                        dec.toString()
-                    } else {
-                        raw
-                    }
-                }
-            }.onFailure { log("WlChScan [$path] err: ${it.message}") }.getOrNull()
+                }.onFailure { log("WlChScan [$path] err: ${it.message}") }.getOrNull()
+            }
         }
 
         fun extractScanArray(rawText: String): JSONArray? {
@@ -1484,6 +1558,11 @@ class ZyxelVmg3625Driver(
 
         // 1) Read last scan time (optional metadata shown in UI)
         val scanTimeRaw = fetchWirelessJson("/cgi-bin/Wireless?action=WlGetScanTime&radioIdx=$bandIdx", timeoutSec = 10)
+        if (chScanUnauthorized) {
+            return@withContext DriverResult.Error(
+                "فحص القنوات من داخل الراوتر غير متاح لهذا الحساب أو الفيرموير (HTTP 401). يمكنك استخدام فحص الموبايل بدلاً منه."
+            )
+        }
         val scanTimeStr = scanTimeRaw?.let { txt ->
             runCatching {
                 val jo = JSONObject(txt.trim())
@@ -1501,6 +1580,7 @@ class ZyxelVmg3625Driver(
         val scanResult = kotlinx.coroutines.withTimeoutOrNull(scanBudgetMs) {
             val triggerPath = "/cgi-bin/Wireless?action=WlChScan&radioIdx=$bandIdx"
             val trigRaw = fetchWirelessJson(triggerPath, timeoutSec = 15)
+            if (chScanUnauthorized) return@withTimeoutOrNull null
             log("WlChScan trigger [$triggerPath]: ${redactSecrets(trigRaw.orEmpty().replace(Regex("\\s+"), " ")).take(200)}")
 
             val activePath = if (trigRaw != null && trigRaw.contains("ZCFG_INVALID_ARGUMENTS", true)) {
@@ -1513,6 +1593,7 @@ class ZyxelVmg3625Driver(
                     log("WlChScan trigger retry [$activePath]: ${redactSecrets(it.orEmpty().replace(Regex("\\s+"), " ")).take(160)}")
                 }
             }
+            if (chScanUnauthorized) return@withTimeoutOrNull null
 
             extractScanArray(triggerBody.orEmpty())?.let { arr ->
                 parseRouterChannelScan(
@@ -1526,6 +1607,7 @@ class ZyxelVmg3625Driver(
             } ?: run {
                 val dumpPath = "$activePath&dump=1"
                 val dumpRaw = fetchWirelessJson(dumpPath, timeoutSec = 15)
+                if (chScanUnauthorized) return@run null
                 log("WlChScan dump [$dumpPath] len=${dumpRaw?.length ?: 0}: ${redactSecrets(dumpRaw.orEmpty().replace(Regex("\\s+"), " ")).take(240)}")
                 dumpRaw?.let { raw ->
                     extractScanArray(raw)?.let { arr ->
@@ -1540,6 +1622,11 @@ class ZyxelVmg3625Driver(
                     }
                 }
             }
+        }
+        if (chScanUnauthorized) {
+            return@withContext DriverResult.Error(
+                "فحص القنوات من داخل الراوتر غير متاح لهذا الحساب أو الفيرموير (HTTP 401). يمكنك استخدام فحص الموبايل بدلاً منه."
+            )
         }
         if (scanResult != null) {
             log("WlChScan OK: best=${scanResult.bestChannel} total=${scanResult.totalNetworksScanned}")

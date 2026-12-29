@@ -305,16 +305,25 @@ fun DhcpLanScreen(
             GlassCard(cornerRadius = 22.dp, contentPadding = 16.dp) {
                 Text("نطاق عناوين DHCP", color = nc.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Text("IP الراوتر: ${cfg.routerIp} • قناع: ${cfg.subnetMask}", color = nc.textSecondary, fontSize = 12.sp)
+                if (!state.lanDhcpLoaded) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        state.cardErrors["lan_dhcp"] ?: "الحفظ معطّل حتى تنجح قراءة إعدادات LAN/DHCP من الراوتر.",
+                        color = NcColors.WarningAmber,
+                        fontSize = 11.sp
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
-                SimpleToggleRow("تفعيل خادم DHCP", dhcpEn) { dhcpEn = it }
+                SimpleToggleRow("تفعيل خادم DHCP", dhcpEn) { if (state.lanDhcpLoaded) dhcpEn = it }
                 Spacer(Modifier.height(10.dp))
-                OutlinedTextField(value = poolStart, onValueChange = { poolStart = it }, label = { Text("بداية النطاق") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = poolStart, onValueChange = { if (state.lanDhcpLoaded) poolStart = it }, enabled = state.lanDhcpLoaded, label = { Text("بداية النطاق") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = poolEnd, onValueChange = { poolEnd = it }, label = { Text("نهاية النطاق") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = poolEnd, onValueChange = { if (state.lanDhcpLoaded) poolEnd = it }, enabled = state.lanDhcpLoaded, label = { Text("نهاية النطاق") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(12.dp))
                 GradientButton(
-                    text = "حفظ نطاق DHCP",
+                    text = if (state.lanDhcpLoaded) "حفظ نطاق DHCP" else "الحفظ معطّل حتى تنجح القراءة",
                     icon = Icons.Rounded.Save,
+                    enabled = state.lanDhcpLoaded && !state.isBusy,
                     loading = state.isBusy,
                     onClick = { onSaveLan(cfg.copy(dhcpEnabled = dhcpEn, poolStart = poolStart, poolEnd = poolEnd)) },
                     modifier = Modifier.fillMaxWidth()
@@ -490,12 +499,14 @@ fun FirewallScreen(
     val nc = LocalNcColors.current
     LaunchedEffect(Unit) { onRefresh() }
     val cfg = state.firewallConfig
-    var enabled by remember(cfg) { mutableStateOf(cfg.enabled) }
-    var level by remember(cfg) { mutableStateOf(cfg.level) }
-    var dos by remember(cfg) { mutableStateOf(cfg.dosProtection) }
-    var denyPing by remember(cfg) { mutableStateOf(cfg.denyPingWan) }
-    var ipv6Fw by remember(cfg) { mutableStateOf(cfg.ipv6Firewall) }
-    var qos by remember(cfg) { mutableStateOf(cfg.qosEnabled) }
+    val loaded = state.firewallLoaded
+    val loadErr = state.cardErrors["firewall"]
+    var enabled by remember(cfg, loaded) { mutableStateOf(cfg.enabled) }
+    var level by remember(cfg, loaded) { mutableStateOf(cfg.level) }
+    var dos by remember(cfg, loaded) { mutableStateOf(cfg.dosProtection) }
+    var denyPing by remember(cfg, loaded) { mutableStateOf(cfg.denyPingWan) }
+    var ipv6Fw by remember(cfg, loaded) { mutableStateOf(cfg.ipv6Firewall) }
+    var qos by remember(cfg, loaded) { mutableStateOf(cfg.qosEnabled) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
@@ -503,29 +514,57 @@ fun FirewallScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { ScreenTopBar("الجدار الناري و QoS", onBack = onBack, actions = { RoundIconButton(Icons.Rounded.Refresh, onRefresh) }) }
+        if (!loaded || !loadErr.isNullOrBlank()) {
+            item {
+                GlassCard(cornerRadius = 18.dp, contentPadding = 14.dp) {
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.WarningAmber, null, tint = NcColors.WarningAmber, modifier = Modifier.size(18.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "القيم المعروضة غير مؤكدة — تم تعطيل الحفظ لحماية إعدادات الراوتر",
+                                color = NcColors.WarningAmber,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                loadErr ?: "جاري قراءة إعدادات الحماية من الراوتر... اضغط تحديث إذا لم تُحمّل.",
+                                color = nc.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
         item {
             GlassCard(cornerRadius = 22.dp, contentPadding = 16.dp) {
-                SimpleToggleRow("تفعيل الجدار الناري (Firewall)", enabled) { enabled = it }
+                SimpleToggleRow("تفعيل الجدار الناري (Firewall)", enabled) { if (loaded) enabled = it }
                 Spacer(Modifier.height(10.dp))
                 Text("مستوى الحماية", color = nc.textSecondary, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("Low", "Medium", "High").forEach { lv ->
-                        FilterChip(selected = level.equals(lv, true), onClick = { level = lv }, label = { Text(lv) })
+                        FilterChip(
+                            selected = level.equals(lv, true),
+                            enabled = loaded,
+                            onClick = { level = lv },
+                            label = { Text(lv) }
+                        )
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                SimpleToggleRow("الحماية من هجمات DoS", dos) { dos = it }
+                SimpleToggleRow("الحماية من هجمات DoS", dos) { if (loaded) dos = it }
                 Spacer(Modifier.height(8.dp))
-                SimpleToggleRow("منع Ping من الإنترنت (WAN)", denyPing) { denyPing = it }
+                SimpleToggleRow("منع Ping من الإنترنت (WAN)", denyPing) { if (loaded) denyPing = it }
                 Spacer(Modifier.height(8.dp))
-                SimpleToggleRow("جدار ناري IPv6", ipv6Fw) { ipv6Fw = it }
+                SimpleToggleRow("جدار ناري IPv6", ipv6Fw) { if (loaded) ipv6Fw = it }
                 Spacer(Modifier.height(8.dp))
-                SimpleToggleRow("تفعيل QoS (أولوية البيانات)", qos) { qos = it }
+                SimpleToggleRow("تفعيل QoS (أولوية البيانات)", qos) { if (loaded) qos = it }
                 Spacer(Modifier.height(16.dp))
                 GradientButton(
-                    text = "حفظ إعدادات الحماية",
+                    text = if (loaded) "حفظ إعدادات الحماية" else "الحفظ معطّل حتى تنجح القراءة",
                     icon = Icons.Rounded.Security,
+                    enabled = loaded && !state.isBusy,
                     loading = state.isBusy,
                     onClick = { onSave(FirewallConfig(enabled, level, dos, denyPing, ipv6Fw, qos)) },
                     modifier = Modifier.fillMaxWidth()
