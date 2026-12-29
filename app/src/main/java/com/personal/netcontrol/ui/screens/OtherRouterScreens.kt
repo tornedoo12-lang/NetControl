@@ -986,6 +986,16 @@ fun RouterWebScreen(
     val url = "${if (profile?.useHttps != false) "https" else "http"}://$host"
     val savedUser = profile?.username ?: "admin"
     val savedPass = profile?.password.orEmpty()
+    val sharedSessionKey = remember(profile?.id, host) {
+        profile?.id?.takeIf { it.isNotBlank() }?.let { "$it|$host" }.orEmpty()
+    }
+    val sharedSession = remember(sharedSessionKey, state.isConnected) {
+        if (sharedSessionKey.isBlank()) null
+        else runCatching {
+            com.personal.netcontrol.data.storage.SecureStore(context).loadZyxelSession(sharedSessionKey)
+        }.getOrNull()
+    }
+    val isSharedAppSession = sharedSession != null && sharedSession.cookieHeader.isNotBlank()
 
     var useEmbeddedCompat by remember(autoOpenEmbedded) { mutableStateOf(autoOpenEmbedded) }
     var isReleasingSession by remember { mutableStateOf(false) }
@@ -996,6 +1006,12 @@ fun RouterWebScreen(
 
     fun performWebLogoutAndExit(then: () -> Unit) {
         if (isLoggingOutWeb) return
+        // When sharing the app's active router session, never log out on exiting the web view
+        if (isSharedAppSession) {
+            autoLogoutTriggered = true
+            then()
+            return
+        }
         val wv = activeWebView
         if (!useEmbeddedCompat || wv == null) {
             then()
@@ -1231,8 +1247,12 @@ fun RouterWebScreen(
 
             LaunchedEffect(attemptTrigger, webViewRef) {
                 val wv = webViewRef ?: return@LaunchedEffect
+                if (isSharedAppSession) {
+                    autoLoginStatus = "تم فتح صفحة الراوتر باستخدام جلسة التطبيق النشطة (بدون إعادة إدخال البيانات)."
+                    return@LaunchedEffect
+                }
                 if (savedPass.isBlank()) {
-                    autoLoginStatus = "لا توجد كلمة مرور محفوظة للدخول التلقائي"
+                    autoLoginStatus = "الجلسة غير متاحة حالياً — أعد الاتصال بالراوتر من التطبيق لتحديث الجلسة."
                     return@LaunchedEffect
                 }
                 val force = forceNextAttempt
@@ -1321,7 +1341,7 @@ fun RouterWebScreen(
                                 return@LaunchedEffect
                             }
                             result == "NO_PASS" -> {
-                                autoLoginStatus = "لا توجد كلمة مرور محفوظة"
+                                autoLoginStatus = "الدخول التلقائي بالمتصفح غير متاح هنا — أعد الاتصال بالراوتر من التطبيق لتجديد الجلسة."
                                 return@LaunchedEffect
                             }
                             result.startsWith("ERR:") -> {
@@ -1557,11 +1577,24 @@ fun RouterWebScreen(
                                     }
                                 }
                             }
+                            if (sharedSession != null && sharedSession.cookieHeader.isNotBlank()) {
+                                runCatching {
+                                    val cm = android.webkit.CookieManager.getInstance()
+                                    cm.setAcceptCookie(true)
+                                    sharedSession.cookieHeader.split(";")
+                                        .map { it.trim() }
+                                        .filter { it.contains("=") }
+                                        .forEach { cookie ->
+                                            cm.setCookie(url, "$cookie; Path=/")
+                                        }
+                                    cm.flush()
+                                }
+                            }
                             loadUrl(url)
                         }
                     },
                     onRelease = { wv ->
-                        if (!autoLogoutTriggered) {
+                        if (!autoLogoutTriggered && !isSharedAppSession) {
                             autoLogoutTriggered = true
                             val ck = runCatching { android.webkit.CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
                             if (ck.isNotBlank()) {
