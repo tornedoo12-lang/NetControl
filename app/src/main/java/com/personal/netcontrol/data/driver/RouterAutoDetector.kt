@@ -23,7 +23,7 @@ data class DetectedRouter(
 
 object RouterAutoDetector {
 
-    private fun confidenceScore(label: String): Int = when {
+    internal fun confidenceScore(label: String): Int = when {
         label.contains("API مباشر") -> 3
         label.contains("مكتشف بالتوقيع") -> 2
         label.contains("مكتشف تلقائياً") -> 1
@@ -310,7 +310,7 @@ object RouterAutoDetector {
         }
     }.getOrDefault(false)
 
-    private fun extractModelCode(title: String, body: String): String? {
+    internal fun extractModelCode(title: String, body: String): String? {
         val regex = Regex(
             "\\b(VMG\\d+-[A-Z0-9]+|PMG\\d+[A-Z0-9-]*|PX\\d+[A-Z0-9-]*|DX\\d+[A-Z0-9-]*|" +
                 "HG\\d{3,4}[A-Z0-9-]*|EG\\d{4}[A-Z0-9-]*|DG\\d{4}[A-Z0-9-]*|DN\\d{4}[A-Z0-9-]*|" +
@@ -322,7 +322,7 @@ object RouterAutoDetector {
             ?: regex.find(body.take(8_000))?.value?.uppercase()
     }
 
-    private fun cleanHost(raw: String): String = raw.trim()
+    internal fun cleanHost(raw: String): String = raw.trim()
         .removePrefix("https://")
         .removePrefix("http://")
         .trimEnd('/')
