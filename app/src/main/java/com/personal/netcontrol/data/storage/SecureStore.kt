@@ -613,6 +613,39 @@ class SecureStore(context: Context) {
         if (routerId.isBlank()) return
         val editor = prefs.edit()
         SessionVaultLogic.clearAllForRouter(routerId, prefs.all.keys) { k -> editor.remove(k) }
+        editor.remove("wan_traffic_$routerId")
         editor.apply()
+    }
+
+    data class RouterTrafficSnapshot(
+        val prevRx: Long,
+        val prevTx: Long,
+        val updatedAtMs: Long,
+        val ifaceName: String = ""
+    )
+
+    fun saveRouterTrafficSnapshot(routerId: String, prevRx: Long, prevTx: Long, updatedAtMs: Long, ifaceName: String = "") {
+        if (routerId.isBlank()) return
+        val obj = JSONObject().apply {
+            put("prevRx", prevRx.coerceAtLeast(0L))
+            put("prevTx", prevTx.coerceAtLeast(0L))
+            put("updatedAtMs", updatedAtMs)
+            put("ifaceName", ifaceName)
+        }
+        prefs.edit().putString("wan_traffic_$routerId", obj.toString()).apply()
+    }
+
+    fun loadRouterTrafficSnapshot(routerId: String): RouterTrafficSnapshot? {
+        if (routerId.isBlank()) return null
+        val raw = prefs.getString("wan_traffic_$routerId", null) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            RouterTrafficSnapshot(
+                prevRx = obj.optLong("prevRx", 0L).coerceAtLeast(0L),
+                prevTx = obj.optLong("prevTx", 0L).coerceAtLeast(0L),
+                updatedAtMs = obj.optLong("updatedAtMs", 0L),
+                ifaceName = obj.optString("ifaceName", "")
+            )
+        }.getOrNull()
     }
 }

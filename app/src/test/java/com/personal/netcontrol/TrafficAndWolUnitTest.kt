@@ -13,7 +13,7 @@ import org.junit.Test
 class TrafficAndWolUnitTest {
 
     @Test
-    fun trafficStatusParsesPppIfaceAndIpIfaceCounters() {
+    fun trafficStatusPrefersActiveWanNameOverLargestInterface() {
         val pppPayload = JSONObject(
             """
             {
@@ -27,11 +27,17 @@ class TrafficAndWolUnitTest {
             }
             """.trimIndent()
         )
-        val ppp = TrafficUsageLogic.parseTrafficCounters(pppPayload)
-        assertNotNull(ppp)
-        assertEquals("ppp1", ppp!!.ifaceName)
-        assertEquals(5_000_000L, ppp.bytesReceived)
-        assertEquals(1_200_000L, ppp.bytesSent)
+        // Matching active WAN name wins over larger interface
+        val matched = TrafficUsageLogic.parseTrafficCounters(pppPayload, preferredIfaceName = "ppp0")
+        assertNotNull(matched)
+        assertEquals("ppp0", matched!!.ifaceName)
+        assertEquals(1000L, matched.bytesReceived)
+
+        // Without matching name, falls back to largest
+        val fallback = TrafficUsageLogic.parseTrafficCounters(pppPayload)
+        assertNotNull(fallback)
+        assertEquals("ppp1", fallback!!.ifaceName)
+        assertEquals(5_000_000L, fallback.bytesReceived)
 
         val ipPayload = JSONObject(
             """{"Object":[{"ipIface":[{"Name":"br0","RxBytes":4096,"TxBytes":2048}]}]}"""
@@ -47,20 +53,31 @@ class TrafficAndWolUnitTest {
     }
 
     @Test
-    fun trafficDeltaDetectsNormalIncrementAndRouterReboot() {
+    fun trafficDeltaDetectsNormalWrapAndRebootSeparately() {
         val normal = TrafficUsageLogic.computeDelta(1000L, 500L, 2500L, 800L)
         assertFalse(normal.rebootDetected)
+        assertFalse(normal.wrapDetected)
         assertEquals(1500L, normal.deltaRx)
         assertEquals(300L, normal.deltaTx)
 
+        // Likely 32-bit counter rollover: prev close to 4 GiB -> small curr
+        val prevNearMax = 0xFFFF_F000L // 4 GiB - 4096
+        val wrap = TrafficUsageLogic.computeDelta(prevNearMax, 100L, 1024L, 200L)
+        assertTrue(wrap.wrapDetected)
+        assertFalse(wrap.rebootDetected)
+        assertEquals(4096L + 1024L, wrap.deltaRx)
+        assertEquals(100L, wrap.deltaTx)
+
+        // Small prev -> smaller curr = genuine reboot reset
         val rebooted = TrafficUsageLogic.computeDelta(50_000L, 10_000L, 1200L, 400L)
         assertTrue(rebooted.rebootDetected)
+        assertFalse(rebooted.wrapDetected)
         assertEquals(1200L, rebooted.deltaRx)
         assertEquals(400L, rebooted.deltaTx)
     }
 
     @Test
-    fun wakeOnLanBuildsValid102ByteMagicPacket() {
+    fun wakeOnLanBuildsValid102ByteMagicPacketAndDirectedBroadcast() {
         val pkt = WakeOnLan.buildMagicPacket("ec:3e:b3:1e:d6:d1")
         assertNotNull(pkt)
         assertEquals(WakeOnLan.MAGIC_PACKET_SIZE, pkt!!.size)
@@ -71,10 +88,13 @@ class TrafficAndWolUnitTest {
                 assertEquals(expectedMac[b], pkt[6 + rep * 6 + b])
             }
         }
-        // Accepts dash and dot separators as well
         assertNotNull(WakeOnLan.buildMagicPacket("ec-3e-b3-1e-d6-d1"))
         assertNotNull(WakeOnLan.buildMagicPacket("ec3e.b31e.d6d1"))
-        // Rejects invalid MAC
         assertNull(WakeOnLan.buildMagicPacket("invalid-mac"))
+
+        assertEquals("192.168.1.255", WakeOnLan.deriveDirectedBroadcast("192.168.1.1"))
+        assertEquals("10.0.0.255", WakeOnLan.deriveDirectedBroadcast("10.0.0.42"))
+        assertNull(WakeOnLan.deriveDirectedBroadcast("not-an-ip"))
+        assertNull(WakeOnLan.deriveDirectedBroadcast(null))
     }
 }

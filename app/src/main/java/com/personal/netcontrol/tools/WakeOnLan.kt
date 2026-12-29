@@ -12,8 +12,22 @@ import java.net.InetAddress
 object WakeOnLan {
 
     const val DEFAULT_BROADCAST = "255.255.255.255"
-    const val DEFAULT_PORT = 9
+    val DEFAULT_PORTS = listOf(9, 7)
     const val MAGIC_PACKET_SIZE = 102
+    const val DEFAULT_REPEAT_COUNT = 3
+    const val DEFAULT_REPEAT_DELAY_MS = 100L
+
+    /**
+     * Derives a /24 directed broadcast address from a LAN IPv4 address or gateway
+     * (e.g. "192.168.1.1" -> "192.168.1.255"). Returns null if not a valid IPv4 string.
+     */
+    fun deriveDirectedBroadcast(ipv4: String?): String? {
+        val parts = ipv4?.trim()?.split(".") ?: return null
+        if (parts.size != 4) return null
+        val nums = parts.map { it.toIntOrNull() ?: return null }
+        if (nums.any { it !in 0..255 }) return null
+        return "${nums[0]}.${nums[1]}.${nums[2]}.255"
+    }
 
     /**
      * Builds the IEEE 102-byte Wake-on-LAN magic packet:
@@ -36,20 +50,39 @@ object WakeOnLan {
     }
 
     /**
-     * Sends a Wake-on-LAN magic packet over UDP broadcast.
+     * Sends a Wake-on-LAN magic packet over UDP broadcast to both global broadcast
+     * (255.255.255.255) and optional /24 directed broadcast derived from [hintIpv4],
+     * across ports 9 and 7, repeated [repeatCount] times with [repeatDelayMs] spacing.
      * Should be called from a background IO dispatcher.
      */
     fun sendMagicPacket(
         rawMac: String,
-        broadcastIp: String = DEFAULT_BROADCAST,
-        port: Int = DEFAULT_PORT
+        hintIpv4: String? = null,
+        ports: List<Int> = DEFAULT_PORTS,
+        repeatCount: Int = DEFAULT_REPEAT_COUNT,
+        repeatDelayMs: Long = DEFAULT_REPEAT_DELAY_MS
     ): Result<Unit> = runCatching {
         val bytes = buildMagicPacket(rawMac)
             ?: throw IllegalArgumentException("عنوان MAC غير صالح: $rawMac")
-        val target = InetAddress.getByName(broadcastIp)
+        val targets = buildSet {
+            add(DEFAULT_BROADCAST)
+            deriveDirectedBroadcast(hintIpv4)?.let { add(it) }
+        }.map { InetAddress.getByName(it) }
+
         DatagramSocket().use { socket ->
             socket.broadcast = true
-            socket.send(DatagramPacket(bytes, bytes.size, target, port))
+            repeat(repeatCount.coerceAtLeast(1)) { attempt ->
+                for (target in targets) {
+                    for (port in ports) {
+                        runCatching {
+                            socket.send(DatagramPacket(bytes, bytes.size, target, port))
+                        }
+                    }
+                }
+                if (attempt < repeatCount - 1 && repeatDelayMs > 0L) {
+                    Thread.sleep(repeatDelayMs)
+                }
+            }
         }
     }
 }

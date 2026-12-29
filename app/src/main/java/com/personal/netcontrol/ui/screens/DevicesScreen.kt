@@ -293,32 +293,44 @@ fun DevicesScreen(
                             Text(if (isAlertOn) "إيقاف التنبيه" else "تنبيه", fontSize = 11.sp)
                         }
                     }
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                val res = com.personal.netcontrol.tools.WakeOnLan.sendMagicPacket(d.macAddress)
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                    val msg = if (res.isSuccess) {
-                                        "تم إرسال حزمة Wake-on-LAN إلى ${d.macAddress.uppercase()}"
-                                    } else {
-                                        "تعذر إرسال Wake-on-LAN: ${res.exceptionOrNull()?.message ?: "خطأ غير معروف"}"
+                    if (d.identitySource != "randomized_mac") {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    val hintIp = d.ipAddress.ifBlank { state.activeRouter?.host }
+                                    val res = com.personal.netcontrol.tools.WakeOnLan.sendMagicPacket(
+                                        rawMac = d.macAddress,
+                                        hintIpv4 = hintIp
+                                    )
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                        val msg = if (res.isSuccess) {
+                                            "تم إرسال حزمة Wake-on-LAN (3 محاولات) إلى ${d.macAddress.uppercase()}"
+                                        } else {
+                                            "تعذر إرسال Wake-on-LAN: ${res.exceptionOrNull()?.message ?: "خطأ غير معروف"}"
+                                        }
+                                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
                                     }
-                                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
                                 }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = 8.dp)
-                    ) {
-                        Icon(Icons.Rounded.PowerSettingsNew, null, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("تشغيل الجهاز (Wake-on-LAN)", fontSize = 11.sp)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Rounded.PowerSettingsNew, null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("تشغيل الجهاز (Wake-on-LAN)", fontSize = 11.sp)
+                        }
+                        Text(
+                            "يعمل مع الأجهزة السلكية (Ethernet/LAN) الداعمة لـ WoL على نفس الشبكة المحلية.",
+                            color = nc.textSecondary,
+                            fontSize = 10.sp
+                        )
+                    } else {
+                        Text(
+                            "تم إخفاء Wake-on-LAN لأن الجهاز يستخدم MAC عشوائي.",
+                            color = NcColors.WarningAmber,
+                            fontSize = 10.sp
+                        )
                     }
-                    Text(
-                        "يعمل مع الأجهزة السلكية (Ethernet/LAN) الداعمة لـ WoL على نفس الشبكة المحلية.",
-                        color = nc.textSecondary,
-                        fontSize = 10.sp
-                    )
                 }
             },
             confirmButton = {
