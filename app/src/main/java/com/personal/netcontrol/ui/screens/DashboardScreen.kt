@@ -41,7 +41,9 @@ fun DashboardScreen(
     onSelectDarkPalette: (DarkThemePalette) -> Unit,
     onRefresh: () -> Unit,
     onSwitchRouter: () -> Unit,
-    onNavigate: (String) -> Unit
+    onNavigate: (String) -> Unit,
+    onDismissNewDevices: () -> Unit = {},
+    onBlockNewDevice: (String) -> Unit = {}
 ) {
     val nc = LocalNcColors.current
     val context = LocalContext.current
@@ -121,6 +123,51 @@ fun DashboardScreen(
                     onClick = onSwitchRouter,
                     tint = NcColors.DangerRose
                 )
+            }
+        }
+
+        if (state.newlyDetectedDevices.isNotEmpty()) {
+            item {
+                GlassCard(cornerRadius = 18.dp, contentPadding = 14.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.NotificationsActive, null, tint = NcColors.CyanGlow, modifier = Modifier.size(18.dp))
+                                Text(
+                                    "تنبيه: ${state.newlyDetectedDevices.size} جهاز جديد متصل بالشبكة",
+                                    color = NcColors.CyanGlow,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                )
+                            }
+                            TextButton(onClick = onDismissNewDevices, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                                Text("تجاهل", fontSize = 11.5.sp, color = nc.textSecondary)
+                            }
+                        }
+                        state.newlyDetectedDevices.take(4).forEach { nd ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(nd.hostName, color = nc.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                    Text("${nd.ipAddress} • ${nd.macAddress.uppercase()}", color = nc.textSecondary, fontSize = 10.5.sp)
+                                }
+                                TextButton(
+                                    onClick = { onBlockNewDevice(nd.macAddress) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Text("حظر", color = NcColors.DangerRose, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 

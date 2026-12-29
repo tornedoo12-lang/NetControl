@@ -438,7 +438,10 @@ class ZyxelVmg3625Driver(
             }
         } else if (r is DriverResult.Error) {
             log("OID[$oid] FAIL: ${r.message}")
-            if (r.message.contains("HTTP 401") && allowRelogin && profile.password.isNotBlank()) {
+            val isSessionExpired = r.message.contains("HTTP 401") ||
+                r.message.contains("HTTP 403") ||
+                r.message.contains("HTTP 504")
+            if (isSessionExpired && allowRelogin && profile.password.isNotBlank()) {
                 if (reloginOnce(skBefore)) {
                     return fetchOid(oid, force = true, allowRelogin = false)
                 }

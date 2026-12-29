@@ -193,7 +193,12 @@ fun NetControlApp(viewModel: MainViewModel) {
                         viewModel.disconnect()
                         navController.popBackStack("connections", inclusive = false)
                     },
-                    onNavigate = { route -> navigateSmart(route) }
+                    onNavigate = { route -> navigateSmart(route) },
+                    onDismissNewDevices = { viewModel.dismissNewDevicesAlert() },
+                    onBlockNewDevice = { mac ->
+                        viewModel.blockDevice(mac)
+                        viewModel.dismissNewDevicesAlert()
+                    }
                 )
             }
 

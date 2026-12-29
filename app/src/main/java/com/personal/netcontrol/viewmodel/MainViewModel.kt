@@ -90,7 +90,8 @@ data class AppUiState(
     val isScanningLan: Boolean = false,
     val cgnatResult: CgnatCheckResult? = null,
     val isCheckingCgnat: Boolean = false,
-    val lastCrashReport: String? = null
+    val lastCrashReport: String? = null,
+    val newlyDetectedDevices: List<ConnectedDevice> = emptyList()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -147,6 +148,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissCrashReport() {
         CrashGuard.clearLastCrash(getApplication())
         _uiState.update { it.copy(lastCrashReport = null) }
+    }
+
+    fun dismissNewDevicesAlert() {
+        _uiState.update { it.copy(newlyDetectedDevices = emptyList()) }
     }
 
     private val _uiState = MutableStateFlow(
@@ -434,10 +439,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 when (val r = safeDriverCall("devices") { d.getConnectedDevices() }) {
                     is DriverResult.Success -> {
+                        val prevKnown = if (routerId.isNotBlank()) {
+                            runCatching { store.loadDeviceHistory(routerId).map { it.macAddress.lowercase() }.toSet() }.getOrDefault(emptySet())
+                        } else emptySet()
+                        val newDevs = if (prevKnown.isNotEmpty()) {
+                            r.data.filter { it.isActive && it.macAddress.isNotBlank() && it.macAddress.lowercase() !in prevKnown }
+                        } else emptyList()
                         val mergedHistory = if (routerId.isNotBlank()) {
                             runCatching { store.mergeDeviceHistory(routerId, r.data) }.getOrNull()
                         } else null
-                        _uiState.update { it.copy(devices = r.data, deviceHistory = mergedHistory ?: it.deviceHistory) }
+                        _uiState.update {
+                            it.copy(
+                                devices = r.data,
+                                deviceHistory = mergedHistory ?: it.deviceHistory,
+                                newlyDetectedDevices = (it.newlyDetectedDevices + newDevs).distinctBy { d -> d.macAddress.lowercase() }
+                            )
+                        }
                     }
                     is DriverResult.Error -> errorCard("devices", r.message)
                 }
