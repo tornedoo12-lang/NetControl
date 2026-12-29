@@ -25,6 +25,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 data class AppUiState(
     val darkMode: Boolean = true,
@@ -87,16 +89,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val store = SecureStore(application)
     private var driver: RouterDriver? = null
 
-    private var busyCount: Int = 0
+    private val busyCount = AtomicInteger(0)
 
     private fun beginBusy() {
-        busyCount += 1
+        busyCount.incrementAndGet()
         _uiState.update { it.copy(isBusy = true) }
     }
 
     private fun endBusy() {
-        busyCount = (busyCount - 1).coerceAtLeast(0)
-        _uiState.update { it.copy(isBusy = busyCount > 0) }
+        val remaining = busyCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+        _uiState.update { it.copy(isBusy = remaining > 0) }
     }
 
     private fun errorCard(key: String, message: String) {
@@ -289,7 +291,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     refreshAllRouterData()
-                    onSuccess()
+                    withContext(Dispatchers.Main) {
+                        onSuccess()
+                    }
                 }
                 is DriverResult.Error -> {
                     _uiState.update {

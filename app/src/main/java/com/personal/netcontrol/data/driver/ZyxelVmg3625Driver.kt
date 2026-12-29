@@ -40,6 +40,7 @@ class ZyxelVmg3625Driver(
 
     private val effectiveHost: String = profile.activeHost()
     private val isRemoteTarget: Boolean = !LocalNetworkClient.isPrivateLanHost(effectiveHost)
+    @Volatile
     private var savedCookieHeader: String = store?.loadZyxelSession(profile.id)?.cookieHeader.orEmpty()
     private val client = LocalNetworkClient.buildLanClient(
         targetHost = effectiveHost,
@@ -58,12 +59,19 @@ class ZyxelVmg3625Driver(
     private val baseUrl = "$scheme://$effectiveHost"
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
+    @Volatile
     private var aesKey: ByteArray? = null
+    @Volatile
     private var useAesEncryption: Boolean = false
+    @Volatile
     private var sessionKey: String? = null
+    @Volatile
     private var cachedModel: String = "VMG3625-T50B"
+    @Volatile
     private var cachedFirmware: String = profile.firmwareVersion.ifBlank { "V550ABTL0b2z" }
+    @Volatile
     private var cachedWlanRaw: JSONArray? = null
+    @Volatile
     private var cachedWanObj: JSONObject? = null
 
     private data class CacheEntry(val data: JSONObject, val timestampMs: Long)
