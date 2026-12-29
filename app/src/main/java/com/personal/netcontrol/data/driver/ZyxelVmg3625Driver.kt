@@ -811,6 +811,21 @@ class ZyxelVmg3625Driver(
         }
     }
 
+    private fun inferDeviceIdentity(
+        hostName: String,
+        vendor: String,
+        mac: String
+    ): Pair<String, Int> {
+        val hasName = hostName.isNotBlank() && !hostName.equals("Unknown", true) && hostName != "*"
+        if (hasName) return "hostname" to 90
+        if (vendor.isNotBlank()) return "dhcp_vendor" to 75
+        val firstOctet = mac.split(":").firstOrNull()?.toIntOrNull(16)
+        if (firstOctet != null && (firstOctet and 0x02) != 0) {
+            return "randomized_mac" to 20
+        }
+        return if (mac.length >= 8) "oui" to 55 else "unknown" to 10
+    }
+
     override suspend fun getConnectedDevices(): DriverResult<List<ConnectedDevice>> {
         val data = fetchOid("lanhosts")
             ?: return DriverResult.Error("تعذر قراءة قائمة الأجهزة من الراوتر.")
@@ -876,6 +891,7 @@ class ZyxelVmg3625Driver(
             } else null
             val addrSrc = item.optString("AddressSource", "").trim()
 
+            val (idSource, idConfidence) = inferDeviceIdentity(rawName, vendor, mac)
             all.add(
                 ConnectedDevice(
                     id = mac,
@@ -896,7 +912,9 @@ class ZyxelVmg3625Driver(
                     leaseRemainingSec = leaseSec,
                     addressSource = addrSrc,
                     isGuestWifi = isGuest,
-                    lastSeenMillis = if (active) now else 0L
+                    lastSeenMillis = if (active) now else 0L,
+                    identitySource = idSource,
+                    confidence = idConfidence
                 )
             )
         }
