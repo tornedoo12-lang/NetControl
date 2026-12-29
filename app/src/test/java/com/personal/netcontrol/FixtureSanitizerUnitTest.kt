@@ -211,4 +211,19 @@ class FixtureSanitizerUnitTest {
         assertEquals(1, out.size)
         assertEquals("Link up 40957 kbps", out[0])
     }
+
+    @Test
+    fun diagnosticLogRedactionStripsSessionKeyAndTokens() {
+        val sampleLines = listOf(
+            "POST /UserLogin -> HTTP 200 (enc=true) {\"sessionkey\":\"SECRET_SK_12345\",\"loginLevel\":\"medium\"}",
+            "GET /cgi-bin/DAL?oid=status&sessionkey=URL_SK_999&CSRFToken=CSRF_888",
+            "Cookie: session=COOKIE_VAL_777; password=PASS_666"
+        )
+        val joined = FixtureSanitizer.sanitizeLogLines(sampleLines).joinToString("\n")
+        assertFalse(joined.contains("SECRET_SK_12345"))
+        assertFalse(joined.contains("URL_SK_999"))
+        assertFalse(joined.contains("CSRF_888"))
+        assertFalse(joined.contains("COOKIE_VAL_777"))
+        assertFalse(joined.contains("PASS_666"))
+    }
 }
