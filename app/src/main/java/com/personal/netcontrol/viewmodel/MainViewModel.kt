@@ -52,6 +52,8 @@ data class AppUiState(
     val alertMacs: Set<String> = emptySet(),
     val wifi24: WifiBandConfig = WifiBandConfig(band = "2.4GHz"),
     val wifi5: WifiBandConfig = WifiBandConfig(band = "5GHz"),
+    val wifi24Loaded: Boolean = false,
+    val wifi5Loaded: Boolean = false,
     val dslInfo: DslLineInfo = DslLineInfo(),
     val dnsConfig: DnsConfig = DnsConfig("1.1.1.1", "1.0.0.1"),
     val pppoeConfig: PppoeConfig = PppoeConfig(),
@@ -376,6 +378,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isConnected = false,
                     overview = null,
+                    wifi24Loaded = false,
+                    wifi5Loaded = false,
                     firewallLoaded = false,
                     lanDhcpLoaded = false,
                     systemTimeLoaded = false,
@@ -396,6 +400,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isConnected = false,
                     overview = null,
+                    wifi24Loaded = false,
+                    wifi5Loaded = false,
                     firewallLoaded = false,
                     lanDhcpLoaded = false,
                     systemTimeLoaded = false,
@@ -440,11 +446,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is DriverResult.Error -> errorCard("blocked", r.message)
                 }
                 when (val r = safeDriverCall("wifi24") { d.getWifiConfig("2.4GHz") }) {
-                    is DriverResult.Success -> _uiState.update { it.copy(wifi24 = r.data) }
+                    is DriverResult.Success -> _uiState.update { it.copy(wifi24 = r.data, wifi24Loaded = true) }
                     is DriverResult.Error -> errorCard("wifi24", r.message)
                 }
                 when (val r = safeDriverCall("wifi5") { d.getWifiConfig("5GHz") }) {
-                    is DriverResult.Success -> _uiState.update { it.copy(wifi5 = r.data) }
+                    is DriverResult.Success -> _uiState.update { it.copy(wifi5 = r.data, wifi5Loaded = true) }
                     is DriverResult.Error -> errorCard("wifi5", r.message)
                 }
                 // Secondary oid=wan reads run last so a wan failure never blocks core dashboard data
@@ -1197,5 +1203,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             endBusy()
         }
+    }
+
+    override fun onCleared() {
+        val d = driver
+        driver = null
+        if (d != null) {
+            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                runCatching { d.logout() }
+            }
+        }
+        super.onCleared()
     }
 }
