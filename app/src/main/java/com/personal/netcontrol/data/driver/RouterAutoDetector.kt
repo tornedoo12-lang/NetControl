@@ -68,7 +68,8 @@ object RouterAutoDetector {
         val isLan = LocalNetworkClient.isPrivateLanHost(host)
         val client = LocalNetworkClient.buildLanClient(
             targetHost = host,
-            allowSelfSigned = allowSelfSignedRemote || isLan
+            allowSelfSigned = allowSelfSignedRemote || isLan,
+            allowCleartext = isLan
         ).newBuilder()
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)

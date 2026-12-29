@@ -72,16 +72,66 @@ class CoreLogicUnitTest {
 
     @Test
     fun publicHostRejectsCleartextInLocalNetworkClient() {
-        val publicClient = com.personal.netcontrol.data.driver.LocalNetworkClient.buildLanClient("example.com")
+        val publicDefault = com.personal.netcontrol.data.driver.LocalNetworkClient.buildLanClient(
+            targetHost = "example.com",
+            allowCleartext = false
+        )
         assertTrue(
             "Public host must not allow CLEARTEXT",
-            publicClient.connectionSpecs.all { it.isTls }
+            publicDefault.connectionSpecs.all { it.isTls }
         )
 
-        val lanClient = com.personal.netcontrol.data.driver.LocalNetworkClient.buildLanClient("192.168.1.1")
-        assertTrue(
-            "Private LAN host should allow CLEARTEXT fallback",
-            lanClient.connectionSpecs.any { !it.isTls }
+        val publicForced = com.personal.netcontrol.data.driver.LocalNetworkClient.buildLanClient(
+            targetHost = "example.com",
+            allowCleartext = true
         )
+        assertTrue(
+            "Public host must reject CLEARTEXT even when allowCleartext=true",
+            publicForced.connectionSpecs.all { it.isTls }
+        )
+
+        val lanAllowed = com.personal.netcontrol.data.driver.LocalNetworkClient.buildLanClient(
+            targetHost = "192.168.1.1",
+            allowCleartext = true
+        )
+        assertTrue(
+            "Private LAN host should allow CLEARTEXT fallback when allowed",
+            lanAllowed.connectionSpecs.any { !it.isTls }
+        )
+
+        val lanDenied = com.personal.netcontrol.data.driver.LocalNetworkClient.buildLanClient(
+            targetHost = "192.168.1.1",
+            allowCleartext = false
+        )
+        assertTrue(
+            "Remote mode (allowCleartext=false) must reject CLEARTEXT even on private IP",
+            lanDenied.connectionSpecs.all { it.isTls }
+        )
+    }
+
+    @Test
+    fun zyxelDriverUsesUnifiedSessionStorageKey() {
+        val candidates = listOf(
+            java.io.File("src/main/java/com/personal/netcontrol/data/driver/ZyxelVmg3625Driver.kt"),
+            java.io.File("app/src/main/java/com/personal/netcontrol/data/driver/ZyxelVmg3625Driver.kt")
+        )
+        val driverFile = candidates.firstOrNull { it.exists() }
+        assertTrue("ZyxelVmg3625Driver.kt must be accessible from unit test cwd", driverFile != null)
+        val src = driverFile!!.readText()
+        assertFalse(
+            "saveZyxelSession must never use profile.id",
+            Regex("""saveZyxelSession\(\s*profile\.id""").containsMatchIn(src)
+        )
+        assertFalse(
+            "loadZyxelSession must never use profile.id",
+            Regex("""loadZyxelSession\(\s*profile\.id""").containsMatchIn(src)
+        )
+        assertFalse(
+            "clearZyxelSession must never use profile.id",
+            Regex("""clearZyxelSession\(\s*profile\.id""").containsMatchIn(src)
+        )
+        assertTrue(src.contains("saveZyxelSession(sessionStorageKey"))
+        assertTrue(src.contains("loadZyxelSession(sessionStorageKey"))
+        assertTrue(src.contains("clearZyxelSession(sessionStorageKey"))
     }
 }

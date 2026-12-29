@@ -937,7 +937,8 @@ private fun fireWebCookieLogout(
             val client = LocalNetworkClient.buildLanClient(
                 targetHost = hostOnly,
                 initialCookieHeader = cookieHeader,
-                allowSelfSigned = allowRemoteSelfSigned
+                allowSelfSigned = allowRemoteSelfSigned,
+                allowCleartext = LocalNetworkClient.isPrivateLanHost(hostOnly)
             )
             val emptyBody = okhttp3.RequestBody.create(null, ByteArray(0))
             for (path in listOf("/cgi-bin/UserLogout", "/UserLogout")) {
@@ -1505,6 +1506,20 @@ fun RouterWebScreen(
                                 }
                             }
                             webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: android.webkit.WebResourceRequest?
+                                ): Boolean {
+                                    val target = request?.url ?: return false
+                                    val scheme = target.scheme.orEmpty().lowercase()
+                                    val h = target.host.orEmpty()
+                                    if (scheme == "http" && !LocalNetworkClient.isPrivateLanHost(h)) {
+                                        errorMsg = "تم منع اتصال HTTP غير مشفر لعنوان عام ($h)"
+                                        return true
+                                    }
+                                    return false
+                                }
+
                                 override fun onPageStarted(view: WebView?, startedUrl: String?, favicon: android.graphics.Bitmap?) {
                                     super.onPageStarted(view, startedUrl, favicon)
                                     errorMsg = null

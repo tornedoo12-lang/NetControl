@@ -12,8 +12,8 @@ android {
         applicationId = "com.personal.netcontrol"
         minSdk = 24
         targetSdk = 35
-        versionCode = 65
-        versionName = "2.63.0"
+        versionCode = 66
+        versionName = "2.64.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -69,6 +69,15 @@ android {
     }
 
     val syncDebugSourceAssets by tasks.registering(Sync::class) {
+        doFirst {
+            val seen = mutableMapOf<String, String>()
+            fileTree("src/main/java/com/personal/netcontrol") { include("**/*.kt") }.forEach { f ->
+                val prev = seen.put(f.name, f.path)
+                if (prev != null) {
+                    throw GradleException("Duplicate Kotlin filename for flat debug assets/src: ${f.name}\n - $prev\n - ${f.path}")
+                }
+            }
+        }
         from("src/main/java/com/personal/netcontrol") {
             include("**/*.kt")
             eachFile {

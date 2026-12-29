@@ -49,7 +49,7 @@ object LocalNetworkClient {
         targetHost: String,
         initialCookieHeader: String = "",
         allowSelfSigned: Boolean = false,
-        allowCleartext: Boolean = isPrivateLanHost(extractHostname(targetHost)),
+        allowCleartext: Boolean,
         onCookieHeaderUpdate: ((String) -> Unit)? = null
     ): OkHttpClient {
         val hostOnly = extractHostname(targetHost)
@@ -105,7 +105,7 @@ object LocalNetworkClient {
             .build()
 
         val isPrivateTarget = isPrivateLanHost(hostOnly)
-        val specs = if (allowCleartext) {
+        val specs = if (allowCleartext && isPrivateTarget) {
             listOf(pqcPreferredTls, ConnectionSpec.MODERN_TLS, ConnectionSpec.CLEARTEXT)
         } else {
             listOf(pqcPreferredTls, ConnectionSpec.MODERN_TLS)

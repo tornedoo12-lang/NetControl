@@ -82,9 +82,11 @@ class ZyxelVmg3625Driver(
     private val oidCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry>()
 
     private fun ttlForOid(oid: String): Long = when (oid) {
-        "status", "lanhosts", "dhcp_lease" -> 3_000L
-        "wlan", "wifi_others", "wifi_macfilter" -> 12_000L
-        "dns", "firewall_acl", "nat_addr_map", "qos_shaper", "lan", "wan" -> 20_000L
+        "status", "lanhosts", "Traffic_Status" -> 3_000L
+        "wlan", "macfilter", "sys_log" -> 12_000L
+        "dns", "nat", "qos", "lan", "wan",
+        "ddns", "dyndns", "static_dhcp", "paren_ctl",
+        "time", "mgmt_srv", "logset" -> 20_000L
         else -> 4_000L
     }
 
@@ -949,7 +951,7 @@ class ZyxelVmg3625Driver(
             put("Enable", true)
             put("Action", "Deny")
         }
-        oidCache.remove("macfilter")
+        invalidateOid("macfilter")
         return when (val r = rawRequest("POST", "/cgi-bin/DAL?oid=macfilter", payload)) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -957,7 +959,7 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun unblockMac(mac: String): DriverResult<Unit> {
-        oidCache.remove("macfilter")
+        invalidateOid("macfilter")
         return when (val r = rawRequest("DELETE", "/cgi-bin/DAL?oid=macfilter&MACAddress=${mac.uppercase()}")) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -1079,7 +1081,7 @@ class ZyxelVmg3625Driver(
     override suspend fun updateWifiConfig(config: WifiBandConfig): DriverResult<Unit> {
         val want5G = config.band.startsWith("5")
         // Always read a fresh wlan snapshot so edits made in Router WebUI are never overwritten
-        oidCache.remove("wlan")
+        invalidateOid("wlan")
         val freshArr = fetchOid("wlan", force = true)?.let { extractArray(it) }
             ?: return DriverResult.Error("تعذرت قراءة إعدادات الواي فاي الحالية من الراوتر — لم يتم التعديل.")
         cachedWlanRaw = freshArr
@@ -1177,8 +1179,8 @@ class ZyxelVmg3625Driver(
             }
         }
 
-        oidCache.remove("wlan")
-        oidCache.remove("status")
+        invalidateOid("wlan")
+        invalidateOid("status")
         cachedWlanRaw = null
 
         // Strategy 0 (Official V550 WebUI flow from app.js): PUT /cgi-bin/Wireless?oid=wlan + GET /cgi-bin/Wireless?action=WlCheck
@@ -2775,8 +2777,8 @@ class ZyxelVmg3625Driver(
             put("ipDnsStatic", true)
             put("ipDnsStaticVal", dnsStr)
         }
-        oidCache.remove("wan")
-        oidCache.remove("status")
+        invalidateOid("wan")
+        invalidateOid("status")
         return when (val r = rawRequest("PUT", "/cgi-bin/DAL?oid=wan", payload)) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -2825,7 +2827,7 @@ class ZyxelVmg3625Driver(
             put("pppUsername", config.username.trim())
             if (config.password.isNotBlank()) put("pppPassword", config.password)
         }
-        oidCache.remove("wan")
+        invalidateOid("wan")
         return when (val r = rawRequest("PUT", "/cgi-bin/DAL?oid=wan", payload)) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -2886,8 +2888,8 @@ class ZyxelVmg3625Driver(
             put("IsolationEnable", config.isolation)
             put("MaxAssociatedDevices", config.maxClients.coerceIn(1, 32))
         }
-        oidCache.remove("wlan")
-        oidCache.remove("status")
+        invalidateOid("wlan")
+        invalidateOid("status")
         return when (val r = rawRequest("PUT", "/cgi-bin/DAL?oid=wlan", payload)) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -2927,8 +2929,8 @@ class ZyxelVmg3625Driver(
             put("Wildcard", config.wildcard)
             if (config.updateUrl.isNotBlank()) put("UpdateURL", config.updateUrl.trim())
         }
-        oidCache.remove("ddns")
-        oidCache.remove("dyndns")
+        invalidateOid("ddns")
+        invalidateOid("dyndns")
         val putRes = rawRequest("PUT", "/cgi-bin/DAL?oid=ddns", payload)
         if (putRes is DriverResult.Success) return DriverResult.Success(Unit)
         return when (val r2 = rawRequest("POST", "/cgi-bin/DAL?oid=ddns", payload)) {
@@ -2978,7 +2980,7 @@ class ZyxelVmg3625Driver(
             put("InternalClient", rule.internalIp.trim())
             put("Interface", "IP.Interface.2")
         }
-        oidCache.remove("nat")
+        invalidateOid("nat")
         return when (val r = rawRequest("POST", "/cgi-bin/DAL?oid=nat", payload)) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -2986,7 +2988,7 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun deletePortForwardRule(index: Int): DriverResult<Unit> {
-        oidCache.remove("nat")
+        invalidateOid("nat")
         return when (val r = rawRequest("DELETE", "/cgi-bin/DAL?oid=nat&Index=$index")) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -3019,7 +3021,7 @@ class ZyxelVmg3625Driver(
             put("DHCP_MaxAddress", config.poolEnd.trim())
             put("DHCP_LeaseTime", config.leaseTimeMinutes * 60)
         }
-        oidCache.remove("lan")
+        invalidateOid("lan")
         return when (val r = rawRequest("PUT", "/cgi-bin/DAL?oid=lan", payload)) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -3055,7 +3057,7 @@ class ZyxelVmg3625Driver(
             put("IPAddr", lease.ipAddress.trim())
             put("HostName", lease.hostName.trim())
         }
-        oidCache.remove("static_dhcp")
+        invalidateOid("static_dhcp")
         return when (val r = rawRequest("POST", "/cgi-bin/DAL?oid=static_dhcp", payload)) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -3063,7 +3065,7 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun deleteStaticDhcpLease(index: Int): DriverResult<Unit> {
-        oidCache.remove("static_dhcp")
+        invalidateOid("static_dhcp")
         return when (val r = rawRequest("DELETE", "/cgi-bin/DAL?oid=static_dhcp&Index=$index")) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -3100,11 +3102,11 @@ class ZyxelVmg3625Driver(
             put("X_ZYXEL_DenyPing", config.denyPingWan)
             put("IPv6_Enable", config.ipv6Firewall)
         }
-        oidCache.remove("firewall")
-        oidCache.remove("status")
+        invalidateOid("firewall")
+        invalidateOid("status")
         val r = rawRequest("PUT", "/cgi-bin/DAL?oid=firewall", payload)
         rawRequest("PUT", "/cgi-bin/DAL?oid=qos", JSONObject().apply { put("Enable", config.qosEnabled) })
-        oidCache.remove("qos")
+        invalidateOid("qos")
         return when (r) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -3151,7 +3153,7 @@ class ZyxelVmg3625Driver(
             put("Days", daysArray)
             put("TimeRangeList", "${rule.startTime.trim()}-${rule.endTime.trim()}")
         }
-        oidCache.remove("paren_ctl")
+        invalidateOid("paren_ctl")
         return when (val r = rawRequest("POST", "/cgi-bin/DAL?oid=paren_ctl", payload)) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -3159,7 +3161,7 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun deleteParentalRule(index: Int): DriverResult<Unit> {
-        oidCache.remove("paren_ctl")
+        invalidateOid("paren_ctl")
         return when (val r = rawRequest("DELETE", "/cgi-bin/DAL?oid=paren_ctl&Index=$index")) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -3185,7 +3187,7 @@ class ZyxelVmg3625Driver(
             put("HostName", entry.hostName.trim())
             put("IPAddress", entry.ipAddress.trim())
         }
-        oidCache.remove("dns")
+        invalidateOid("dns")
         return when (val r = rawRequest("POST", "/cgi-bin/DAL?oid=dns", payload)) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -3193,7 +3195,7 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun deleteLocalDnsEntry(index: Int): DriverResult<Unit> {
-        oidCache.remove("dns")
+        invalidateOid("dns")
         return when (val r = rawRequest("DELETE", "/cgi-bin/DAL?oid=dns&Index=$index")) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -3219,7 +3221,7 @@ class ZyxelVmg3625Driver(
             put("NTPServer2", config.ntpServer2.trim())
             put("LocalTimeZoneName", config.timezone)
         }
-        oidCache.remove("time")
+        invalidateOid("time")
         return when (val r = rawRequest("PUT", "/cgi-bin/DAL?oid=time", payload)) {
             is DriverResult.Success -> DriverResult.Success(Unit)
             is DriverResult.Error -> r
@@ -3271,7 +3273,7 @@ class ZyxelVmg3625Driver(
             put("Mode", if (enabled) "LAN_WAN" else "LAN_ONLY")
             put("Port", port.coerceIn(1, 65535))
         }
-        oidCache.remove("mgmt_srv")
+        invalidateOid("mgmt_srv")
         return when (val r = rawRequest("PUT", "/cgi-bin/DAL?oid=mgmt_srv", payload)) {
             is DriverResult.Success -> {
                 if (r.data.optString("result", "ZCFG_SUCCESS") == "ZCFG_SUCCESS") {
@@ -3385,6 +3387,7 @@ class ZyxelVmg3625Driver(
             log("Logged out from router ($effectiveHost)")
         }
         store?.clearZyxelSession(sessionStorageKey)
+        store?.clearSessionsForRouter(profile.id)
         oidCache.clear()
         sessionKey = null
         aesKey = null
