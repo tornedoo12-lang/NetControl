@@ -15,7 +15,8 @@ object TrafficUsageLogic {
     data class TrafficCounters(
         val bytesReceived: Long,
         val bytesSent: Long,
-        val ifaceName: String = ""
+        val ifaceName: String = "",
+        val uptimeSec: Long? = null
     ) {
         val totalBytes: Long get() = bytesReceived + bytesSent
     }

@@ -39,7 +39,8 @@ data class RouterWanUsageUi(
     val ifaceName: String = "",
     val rebootDetected: Boolean = false,
     val wrapDetected: Boolean = false,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val prevUpdatedAtMs: Long? = null
 )
 
 data class AppUiState(
@@ -1135,7 +1136,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             prevRx = prev.prevRx,
                             prevTx = prev.prevTx,
                             currRx = counters.bytesReceived,
-                            currTx = counters.bytesSent
+                            currTx = counters.bytesSent,
+                            prevUptimeSec = prev.uptimeSec,
+                            currUptimeSec = counters.uptimeSec
                         )
                     } else null
                     store.saveRouterTrafficSnapshot(
@@ -1143,7 +1146,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         prevRx = counters.bytesReceived,
                         prevTx = counters.bytesSent,
                         updatedAtMs = now,
-                        ifaceName = counters.ifaceName
+                        ifaceName = counters.ifaceName,
+                        uptimeSec = counters.uptimeSec
                     )
                     _uiState.update {
                         it.copy(
@@ -1155,7 +1159,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 ifaceName = counters.ifaceName,
                                 rebootDetected = delta?.rebootDetected == true,
                                 wrapDetected = delta?.wrapDetected == true,
-                                updatedAtMs = now
+                                updatedAtMs = now,
+                                prevUpdatedAtMs = prev?.updatedAtMs?.takeIf { ts -> ts > 0L }
                             )
                         )
                     }

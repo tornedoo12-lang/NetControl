@@ -155,26 +155,40 @@ fun DataUsageScreen(
         }
 
         val wanUsage = state.routerWanUsage
-        if (wanUsage != null) {
-            item {
-                GlassCard(cornerRadius = 22.dp, contentPadding = 18.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            IconBadge(Icons.Rounded.Router, NcColors.CyanGlow, size = 40.dp)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "استهلاك خط الراوتر (WAN)",
-                                    color = nc.textPrimary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.5.sp
-                                )
-                                Text(
-                                    "منفصل عن استهلاك الهاتف${if (wanUsage.ifaceName.isNotBlank()) " • ${wanUsage.ifaceName}" else ""}",
-                                    color = nc.textSecondary,
-                                    fontSize = 11.sp
-                                )
-                            }
+        item {
+            GlassCard(cornerRadius = 22.dp, contentPadding = 18.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        IconBadge(
+                            Icons.Rounded.Router,
+                            if (state.isConnected) NcColors.CyanGlow else nc.textSecondary,
+                            size = 40.dp
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "استهلاك خط الراوتر (WAN)",
+                                color = nc.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp
+                            )
+                            Text(
+                                if (!state.isConnected) {
+                                    "غير متصل بالراوتر — منفصل عن استهلاك الهاتف"
+                                } else {
+                                    "منفصل عن استهلاك الهاتف${if (wanUsage?.ifaceName.orEmpty().isNotBlank()) " • ${wanUsage?.ifaceName}" else ""}"
+                                },
+                                color = nc.textSecondary,
+                                fontSize = 11.sp
+                            )
                         }
+                    }
+                    if (!state.isConnected) {
+                        Text(
+                            "اتصل بالراوتر لقراءة عدادات خط WAN الحالية.",
+                            color = nc.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    } else if (wanUsage != null) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("تنزيل (RX)", color = nc.textSecondary, fontSize = 11.sp)
@@ -186,8 +200,17 @@ fun DataUsageScreen(
                             }
                         }
                         if (wanUsage.deltaRxBytes > 0L || wanUsage.deltaTxBytes > 0L) {
+                            val ageLabel = wanUsage.prevUpdatedAtMs?.let { ts ->
+                                val diffSec = ((wanUsage.updatedAtMs - ts) / 1000L).coerceAtLeast(0L)
+                                when {
+                                    diffSec < 60 -> " (قبل ${diffSec} ث)"
+                                    diffSec < 3600 -> " (قبل ${diffSec / 60} د)"
+                                    diffSec < 86400 -> " (قبل ${diffSec / 3600} س)"
+                                    else -> " (قبل ${diffSec / 86400} ي)"
+                                }
+                            }.orEmpty()
                             Text(
-                                "منذ آخر قراءة: ↓ ${formatBytes(wanUsage.deltaRxBytes)} • ↑ ${formatBytes(wanUsage.deltaTxBytes)}",
+                                "منذ آخر قراءة$ageLabel: ↓ ${formatBytes(wanUsage.deltaRxBytes)} • ↑ ${formatBytes(wanUsage.deltaTxBytes)}",
                                 color = nc.textSecondary,
                                 fontSize = 11.5.sp
                             )
@@ -204,6 +227,12 @@ fun DataUsageScreen(
                                 fontSize = 11.sp
                             )
                         }
+                    } else {
+                        Text(
+                            "عدادات خط WAN غير متاحة من هذا الراوتر حالياً.",
+                            color = nc.textSecondary,
+                            fontSize = 12.sp
+                        )
                     }
                 }
             }

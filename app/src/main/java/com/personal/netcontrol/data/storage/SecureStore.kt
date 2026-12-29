@@ -621,16 +621,25 @@ class SecureStore(context: Context) {
         val prevRx: Long,
         val prevTx: Long,
         val updatedAtMs: Long,
-        val ifaceName: String = ""
+        val ifaceName: String = "",
+        val uptimeSec: Long? = null
     )
 
-    fun saveRouterTrafficSnapshot(routerId: String, prevRx: Long, prevTx: Long, updatedAtMs: Long, ifaceName: String = "") {
+    fun saveRouterTrafficSnapshot(
+        routerId: String,
+        prevRx: Long,
+        prevTx: Long,
+        updatedAtMs: Long,
+        ifaceName: String = "",
+        uptimeSec: Long? = null
+    ) {
         if (routerId.isBlank()) return
         val obj = JSONObject().apply {
             put("prevRx", prevRx.coerceAtLeast(0L))
             put("prevTx", prevTx.coerceAtLeast(0L))
             put("updatedAtMs", updatedAtMs)
             put("ifaceName", ifaceName)
+            if (uptimeSec != null && uptimeSec >= 0L) put("uptimeSec", uptimeSec)
         }
         prefs.edit().putString("wan_traffic_$routerId", obj.toString()).apply()
     }
@@ -640,11 +649,15 @@ class SecureStore(context: Context) {
         val raw = prefs.getString("wan_traffic_$routerId", null) ?: return null
         return runCatching {
             val obj = JSONObject(raw)
+            val up = if (obj.has("uptimeSec") && !obj.isNull("uptimeSec")) {
+                obj.optLong("uptimeSec", -1L).takeIf { it >= 0L }
+            } else null
             RouterTrafficSnapshot(
                 prevRx = obj.optLong("prevRx", 0L).coerceAtLeast(0L),
                 prevTx = obj.optLong("prevTx", 0L).coerceAtLeast(0L),
                 updatedAtMs = obj.optLong("updatedAtMs", 0L),
-                ifaceName = obj.optString("ifaceName", "")
+                ifaceName = obj.optString("ifaceName", ""),
+                uptimeSec = up
             )
         }.getOrNull()
     }
