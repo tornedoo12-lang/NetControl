@@ -427,8 +427,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun releaseRouterSession(onComplete: () -> Unit = {}) {
         viewModelScope.launch {
+            val activeId = _uiState.value.activeRouter?.id.orEmpty()
             val d = driver
-            runCatching { d?.logout() }
+            withContext(Dispatchers.IO) {
+                runCatching { d?.logout() }
+                if (activeId.isNotBlank()) {
+                    runCatching { store.clearSessionsForRouter(activeId) }
+                }
+            }
             driver = null
             _uiState.update {
                 it.copy(
@@ -445,6 +451,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             onComplete()
+        }
+    }
+
+    suspend fun loadVaultCredentials(routerId: String): Pair<String, String>? = withContext(Dispatchers.IO) {
+        if (routerId.isBlank()) return@withContext null
+        val full = store.routerWithPassword(routerId) ?: return@withContext null
+        if (full.password.isBlank()) null else (full.username.ifBlank { "admin" } to full.password)
+    }
+
+    suspend fun renewActiveRouterSession(): Boolean = withContext(Dispatchers.IO) {
+        val active = _uiState.value.activeRouter ?: return@withContext false
+        val full = (store.routerWithPassword(active.id) ?: return@withContext false)
+            .copy(preferRemote = active.preferRemote)
+        if (full.modelType.isFullZyxelApi && full.password.isBlank()) return@withContext false
+
+        val d = driver ?: when (full.modelType) {
+            RouterModelType.DEMO -> DemoRouterDriver()
+            RouterModelType.ZYXEL_VMG3625_T50B,
+            RouterModelType.ZYXEL_GPON_PMG,
+            RouterModelType.ZYXEL_GPON_PX -> ZyxelVmg3625Driver(full, store)
+            RouterModelType.HUAWEI_GPON_HG_EG,
+            RouterModelType.HUAWEI_GPON_WIFI6,
+            RouterModelType.HUAWEI_DG8045,
+            RouterModelType.HUAWEI_HG630_DG8045 -> HuaweiRouterDriver(full)
+            RouterModelType.ZTE_GPON_F6XX,
+            RouterModelType.ZTE_GPON_F673_H,
+            RouterModelType.ZTE_H168N_H188A -> ZteRouterDriver(full)
+            RouterModelType.TPLINK_GPON -> TpLinkRouterDriver(full)
+            RouterModelType.FIBERHOME_GPON -> FiberHomeRouterDriver(full)
+            RouterModelType.NOKIA_GPON -> NokiaRouterDriver(full)
+            RouterModelType.GENERIC_GPON_WEB -> GenericGponDriver(full)
+        }.also { driver = it }
+
+        when (val res = runCatching { d.connectAndLogin() }.getOrElse { DriverResult.Error(it.message.orEmpty()) }) {
+            is DriverResult.Success -> {
+                _uiState.update {
+                    it.copy(
+                        isConnected = true,
+                        overview = res.data,
+                        diagnosticLogs = d.diagnosticLog
+                    )
+                }
+                true
+            }
+            is DriverResult.Error -> {
+                _uiState.update { it.copy(diagnosticLogs = d.diagnosticLog) }
+                false
+            }
         }
     }
 

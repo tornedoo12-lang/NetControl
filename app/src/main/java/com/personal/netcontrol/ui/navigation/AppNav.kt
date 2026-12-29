@@ -413,6 +413,8 @@ fun NetControlApp(viewModel: MainViewModel) {
                     state = state,
                     autoOpenEmbedded = isSmartWebRouter,
                     onReleaseSession = { onDone -> viewModel.releaseRouterSession(onDone) },
+                    onRenewSession = { viewModel.renewActiveRouterSession() },
+                    onLoadVaultCredentials = { id -> viewModel.loadVaultCredentials(id) },
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -437,6 +439,8 @@ fun NetControlApp(viewModel: MainViewModel) {
                     guideText = guide.ifBlank { null },
                     autoOpenEmbedded = autoOpen,
                     onReleaseSession = { onDone -> viewModel.releaseRouterSession(onDone) },
+                    onRenewSession = { viewModel.renewActiveRouterSession() },
+                    onLoadVaultCredentials = { id -> viewModel.loadVaultCredentials(id) },
                     onBack = { navController.popBackStack() }
                 )
             }

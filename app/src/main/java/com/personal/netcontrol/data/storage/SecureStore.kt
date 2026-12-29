@@ -14,6 +14,10 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 data class RouterImportResult(
     val routers: List<RouterProfile>,
@@ -321,6 +325,12 @@ class SecureStore(context: Context) {
 
     companion object {
         private const val EXPORT_VERSION = 2
+        private val _sessionEpoch = MutableStateFlow(0)
+        val sessionEpoch: StateFlow<Int> = _sessionEpoch.asStateFlow()
+
+        private fun bumpSessionEpoch() {
+            _sessionEpoch.update { it + 1 }
+        }
     }
 
     fun loadDeviceAliases(): Map<String, String> {
@@ -587,7 +597,7 @@ class SecureStore(context: Context) {
     }
 
     fun saveZyxelSession(routerId: String, sessionKey: String, aesKeyB64: String, cookieHeader: String) {
-        SessionVaultLogic.save(
+        val saved = SessionVaultLogic.save(
             storageId = routerId,
             sessionKey = sessionKey,
             aesKeyB64 = aesKeyB64,
@@ -595,6 +605,7 @@ class SecureStore(context: Context) {
             encryptFn = ::encrypt,
             putString = { k, v -> prefs.edit().putString(k, v).apply() }
         )
+        if (saved) bumpSessionEpoch()
     }
 
     fun loadZyxelSession(routerId: String): SavedZyxelSession? {
@@ -607,6 +618,7 @@ class SecureStore(context: Context) {
 
     fun clearZyxelSession(routerId: String) {
         SessionVaultLogic.clear(routerId) { k -> prefs.edit().remove(k).apply() }
+        bumpSessionEpoch()
     }
 
     fun clearSessionsForRouter(routerId: String) {
@@ -615,6 +627,7 @@ class SecureStore(context: Context) {
         SessionVaultLogic.clearAllForRouter(routerId, prefs.all.keys) { k -> editor.remove(k) }
         editor.remove("wan_traffic_$routerId")
         editor.apply()
+        bumpSessionEpoch()
     }
 
     data class RouterTrafficSnapshot(

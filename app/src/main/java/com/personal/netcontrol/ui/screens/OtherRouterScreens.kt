@@ -837,6 +837,45 @@ private fun buildClickLoginAfterTypingScript(expectedPwLen: Int): String {
     """.trimIndent()
 }
 
+private fun buildCheckLoginFormVisibleScript(): String {
+    return """
+        (function() {
+            try {
+                var roots = [document];
+                try {
+                    var frames = document.querySelectorAll('iframe, frame');
+                    for (var f = 0; f < frames.length; f++) {
+                        try {
+                            var fd = frames[f].contentDocument || (frames[f].contentWindow && frames[f].contentWindow.document);
+                            if (fd) roots.push(fd);
+                        } catch (e) {}
+                    }
+                } catch (e) {}
+                for (var r = 0; r < roots.length; r++) {
+                    var rt = roots[r];
+                    var pws = rt.querySelectorAll('input[type="password"], #txt_Password, #Frm_Password, #loginpp');
+                    for (var i = 0; i < pws.length; i++) {
+                        var el = pws[i];
+                        if (el.offsetParent !== null || (el.getClientRects && el.getClientRects().length > 0)) {
+                            return 'LOGIN_FORM';
+                        }
+                    }
+                    var bodyLow = ((rt.body && rt.body.innerText) || '').toLowerCase();
+                    if (bodyLow.indexOf('duplicated login') >= 0) return 'DUPLICATED';
+                    if (bodyLow.indexOf('user name') >= 0 && bodyLow.indexOf('password') >= 0 && rt.querySelectorAll('input').length <= 4) {
+                        return 'LOGIN_FORM';
+                    }
+                }
+                var topText = ((document.body && document.body.innerText) || '').trim();
+                if (topText.length < 10) return 'LOADING';
+                return 'LOGGED_IN';
+            } catch (e) {
+                return 'LOADING';
+            }
+        })();
+    """.trimIndent()
+}
+
 private fun buildRouterAutoLogoutScript(): String {
     return """
         (function() {
@@ -973,29 +1012,45 @@ fun RouterWebScreen(
     guideText: String? = null,
     autoOpenEmbedded: Boolean = false,
     onReleaseSession: (onDone: () -> Unit) -> Unit = { it() },
+    onRenewSession: suspend () -> Boolean = { false },
+    onLoadVaultCredentials: suspend (String) -> Pair<String, String>? = { null },
     onBack: () -> Unit
 ) {
     val nc = LocalNcColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val profile = state.activeRouter ?: state.routers.firstOrNull()
+    val profile = state.activeRouter
     val isRemote = profile?.isUsingRemote() == true
-    val host = profile?.activeHost() ?: "192.168.1.1"
+    val host = profile?.activeHost().orEmpty()
     val hostOnly = LocalNetworkClient.extractHostname(host)
     val allowRemoteSelfSigned = isRemote && profile?.trustSelfSignedRemote == true
-    val url = "${if (profile?.useHttps != false) "https" else "http"}://$host"
+    val url = if (host.isNotBlank()) "${if (profile?.useHttps != false) "https" else "http"}://$host" else ""
     val savedUser = profile?.username ?: "admin"
-    val savedPass = profile?.password.orEmpty()
+
+    val store = remember(context) { com.personal.netcontrol.data.storage.SecureStore(context.applicationContext) }
+    val sessionEpoch by com.personal.netcontrol.data.storage.SecureStore.sessionEpoch.collectAsState()
     val sharedSessionKey = remember(profile?.id, host) {
-        profile?.id?.takeIf { it.isNotBlank() }?.let { "$it|$host" }.orEmpty()
+        if (profile != null && profile.id.isNotBlank() && host.isNotBlank()) "${profile.id}|$host" else ""
     }
-    val sharedSession = remember(sharedSessionKey, state.isConnected) {
-        if (sharedSessionKey.isBlank()) null
-        else runCatching {
-            com.personal.netcontrol.data.storage.SecureStore(context).loadZyxelSession(sharedSessionKey)
-        }.getOrNull()
+    var sharedSession by remember(sharedSessionKey) {
+        mutableStateOf<com.personal.netcontrol.data.storage.SecureStore.SavedZyxelSession?>(null)
     }
-    val isSharedAppSession = sharedSession != null && sharedSession.cookieHeader.isNotBlank()
+    var sessionLoaded by remember(sharedSessionKey) { mutableStateOf(sharedSessionKey.isBlank()) }
+
+    LaunchedEffect(sharedSessionKey, sessionEpoch, state.isConnected) {
+        if (sharedSessionKey.isBlank()) {
+            sharedSession = null
+            sessionLoaded = true
+            return@LaunchedEffect
+        }
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { store.loadZyxelSession(sharedSessionKey) }.getOrNull()
+        }
+        sharedSession = loaded
+        sessionLoaded = true
+    }
+
+    val hasSharedCookie = sharedSession?.cookieHeader?.isNotBlank() == true
 
     var useEmbeddedCompat by remember(autoOpenEmbedded) { mutableStateOf(autoOpenEmbedded) }
     var isReleasingSession by remember { mutableStateOf(false) }
@@ -1004,10 +1059,22 @@ fun RouterWebScreen(
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
     var copiedLabel by remember { mutableStateOf<String?>(null) }
 
-    fun performWebLogoutAndExit(then: () -> Unit) {
+    fun copySecretToClipboard(label: String, value: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = ClipData.newPlainText(label, value).apply {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                description.extras = android.os.PersistableBundle().apply {
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+            }
+        }
+        cm.setPrimaryClip(clip)
+    }
+
+    // Back / topbar exit: preserve the active shared app session instead of killing it
+    fun exitEmbeddedPreservingShared(then: () -> Unit) {
         if (isLoggingOutWeb) return
-        // When sharing the app's active router session, never log out on exiting the web view
-        if (isSharedAppSession) {
+        if (hasSharedCookie) {
             autoLogoutTriggered = true
             then()
             return
@@ -1029,7 +1096,7 @@ fun RouterWebScreen(
                 }
             }.getOrDefault("ERR")
 
-            if (jsRes != "NOT_LOGGED_IN") {
+            if (jsRes != "NOT_LOGGED_IN" && url.isNotBlank()) {
                 fireWebCookieLogout(url, cookieHeader, hostOnly, allowRemoteSelfSigned)
                 kotlinx.coroutines.delay(700)
             }
@@ -1043,8 +1110,44 @@ fun RouterWebScreen(
         }
     }
 
+    // Explicit logout / release button: ALWAYS logs out and clears vault session
+    fun performExplicitLogoutAndRelease(then: () -> Unit) {
+        if (isLoggingOutWeb) return
+        isLoggingOutWeb = true
+        autoLogoutTriggered = true
+        val wv = activeWebView
+        val cookieHeader = if (url.isNotBlank()) {
+            runCatching { android.webkit.CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+        } else ""
+        scope.launch {
+            if (wv != null) {
+                val jsRes = runCatching {
+                    kotlinx.coroutines.suspendCancellableCoroutine<String> { cont ->
+                        wv.evaluateJavascript(buildRouterAutoLogoutScript()) { raw ->
+                            if (cont.isActive) cont.resume(raw.orEmpty().trim('"'))
+                        }
+                    }
+                }.getOrDefault("ERR")
+                if (jsRes != "NOT_LOGGED_IN" && url.isNotBlank()) {
+                    fireWebCookieLogout(url, cookieHeader, hostOnly, allowRemoteSelfSigned)
+                    kotlinx.coroutines.delay(600)
+                }
+            }
+            runCatching {
+                val cm = android.webkit.CookieManager.getInstance()
+                cm.removeAllCookies(null)
+                cm.flush()
+            }
+            onReleaseSession {
+                sharedSession = null
+                isLoggingOutWeb = false
+                then()
+            }
+        }
+    }
+
     androidx.activity.compose.BackHandler(enabled = useEmbeddedCompat) {
-        performWebLogoutAndExit { useEmbeddedCompat = false }
+        exitEmbeddedPreservingShared { useEmbeddedCompat = false }
     }
 
     Column(
@@ -1056,13 +1159,13 @@ fun RouterWebScreen(
         ScreenTopBar(
             title = if (isRemote) "صفحة الراوتر (عن بُعد)" else "صفحة الراوتر الذكية",
             onBack = {
-                if (useEmbeddedCompat) performWebLogoutAndExit { useEmbeddedCompat = false } else onBack()
+                if (useEmbeddedCompat) exitEmbeddedPreservingShared { useEmbeddedCompat = false } else onBack()
             },
             actions = {
                 if (useEmbeddedCompat) {
                     TextButton(
                         enabled = !isLoggingOutWeb,
-                        onClick = { performWebLogoutAndExit { useEmbeddedCompat = false } }
+                        onClick = { exitEmbeddedPreservingShared { useEmbeddedCompat = false } }
                     ) {
                         Text(
                             if (isLoggingOutWeb) "جارٍ الخروج..." else "الرجوع",
@@ -1119,15 +1222,23 @@ fun RouterWebScreen(
                     }
                 }
 
-                // Primary: One-tap Auto-Login inside compatibility WebView
+                // Primary: One-tap Auto-Login / shared session inside compatibility WebView
                 item { SectionTitle("1) دخول تلقائي مباشر داخل التطبيق") }
                 item {
                     GradientButton(
-                        text = if (isReleasingSession) "جارٍ تحرير الجلسة..." else "فتح ودخول تلقائي (بدون كتابة البيانات)",
+                        text = when {
+                            profile == null || url.isBlank() -> "لا يوجد راوتر نشط متصل حالياً"
+                            isReleasingSession -> "جارٍ تحرير الجلسة..."
+                            profile.modelType.isFullZyxelApi && hasSharedCookie -> "فتح صفحة الراوتر بجلسة التطبيق"
+                            else -> "فتح ودخول تلقائي (بدون كتابة البيانات)"
+                        },
                         icon = Icons.Rounded.AutoAwesome,
                         loading = isReleasingSession,
                         onClick = {
-                            if (!isReleasingSession) {
+                            if (profile == null || url.isBlank() || isReleasingSession) return@GradientButton
+                            if (profile.modelType.isFullZyxelApi && hasSharedCookie) {
+                                useEmbeddedCompat = true
+                            } else {
                                 isReleasingSession = true
                                 onReleaseSession {
                                     isReleasingSession = false
@@ -1144,10 +1255,11 @@ fun RouterWebScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
+                            enabled = profile != null && url.isNotBlank() && !isReleasingSession && !isLoggingOutWeb,
                             onClick = {
-                                if (!isReleasingSession) {
+                                if (!isReleasingSession && !isLoggingOutWeb && url.isNotBlank()) {
                                     isReleasingSession = true
-                                    onReleaseSession {
+                                    performExplicitLogoutAndRelease {
                                         isReleasingSession = false
                                         copiedLabel = "تم تحرير الجلسة — يمكنك الدخول في المتصفح"
                                         runCatching {
@@ -1184,10 +1296,18 @@ fun RouterWebScreen(
                                 Text("نسخ المستخدم", fontSize = 12.sp, maxLines = 1)
                             }
                             OutlinedButton(
+                                enabled = profile != null,
                                 onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("pass", savedPass))
-                                    copiedLabel = "تم نسخ كلمة المرور"
+                                    val routerId = profile?.id ?: return@OutlinedButton
+                                    scope.launch {
+                                        val creds = onLoadVaultCredentials(routerId)
+                                        if (!creds?.second.isNullOrBlank()) {
+                                            copySecretToClipboard("pass", creds!!.second)
+                                            copiedLabel = "تم نسخ كلمة المرور"
+                                        } else {
+                                            copiedLabel = "لا توجد كلمة مرور محفوظة في الخزنة لهذا الراوتر"
+                                        }
+                                    }
                                 },
                                 modifier = Modifier.weight(1f).height(44.dp),
                                 shape = RoundedCornerShape(14.dp)
@@ -1222,15 +1342,81 @@ fun RouterWebScreen(
                     }
                 }
             }
+        } else if (profile == null || url.isBlank()) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                GlassCard(cornerRadius = 20.dp, contentPadding = 20.dp) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        IconBadge(Icons.Rounded.WifiOff, NcColors.WarningAmber)
+                        Text(
+                            "لا يوجد راوتر نشط متصل حالياً — اتصل بالراوتر من الشاشة الرئيسية أولاً.",
+                            color = nc.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         } else {
-            // Safe software-rendered WebView with origin-scoped auto-login
+            // Safe software-rendered WebView with origin-scoped auto-login & verified shared session
             var loadProgress by remember { mutableIntStateOf(0) }
             var errorMsg by remember { mutableStateOf<String?>(null) }
             var webViewRef by remember { mutableStateOf<WebView?>(null) }
-            var autoLoginStatus by remember { mutableStateOf<String?>("جارٍ تحميل صفحة الراوتر والدخول تلقائياً...") }
+            var autoLoginStatus by remember { mutableStateOf<String?>("جارٍ تجهيز جلسة الراوتر...") }
             var attemptTrigger by remember { mutableIntStateOf(1) }
             var forceNextAttempt by remember { mutableStateOf(false) }
             var autoLoginPausedAfterLogout by remember { mutableStateOf(false) }
+            var recoveryUsed by remember(sharedSessionKey) { mutableStateOf(false) }
+            var initialUrlLoaded by remember(sharedSessionKey, url) { mutableStateOf(false) }
+
+            fun injectCookiesIntoManager(cookieHeader: String, clearFirst: Boolean = false) {
+                if (url.isBlank() || cookieHeader.isBlank()) return
+                runCatching {
+                    val cm = android.webkit.CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    if (clearFirst) {
+                        cm.removeAllCookies(null)
+                    }
+                    cookieHeader.split(";")
+                        .map { it.trim() }
+                        .filter { it.contains("=") }
+                        .forEach { cookie ->
+                            cm.setCookie(url, "$cookie; Path=/")
+                        }
+                    cm.flush()
+                }
+            }
+
+            // Inject cookies off-main-thread load before the very first loadUrl(url)
+            LaunchedEffect(webViewRef, sessionLoaded, url) {
+                val wv = webViewRef ?: return@LaunchedEffect
+                if (!sessionLoaded || initialUrlLoaded || url.isBlank()) return@LaunchedEffect
+                val ck = sharedSession?.cookieHeader.orEmpty()
+                if (ck.isNotBlank()) {
+                    injectCookiesIntoManager(ck, clearFirst = false)
+                }
+                initialUrlLoaded = true
+                autoLoginStatus = if (ck.isNotBlank()) {
+                    "جارٍ التحقق من جلسة التطبيق النشطة..."
+                } else {
+                    "جارٍ تحميل صفحة الراوتر..."
+                }
+                wv.loadUrl(url)
+            }
+
+            // Sync refreshed cookies if driver updates SecureStore while WebView stays open
+            LaunchedEffect(sharedSession?.cookieHeader, sessionEpoch) {
+                if (!initialUrlLoaded) return@LaunchedEffect
+                val ck = sharedSession?.cookieHeader.orEmpty()
+                if (ck.isNotBlank()) {
+                    injectCookiesIntoManager(ck, clearFirst = false)
+                }
+            }
 
             fun isPrivateLanHostFast(h: String): Boolean {
                 val c = h.trim().lowercase()
@@ -1245,22 +1431,87 @@ fun RouterWebScreen(
                 return targetHost.equals(hostOnly, ignoreCase = true) || isPrivateLanHostFast(targetHost)
             }
 
-            LaunchedEffect(attemptTrigger, webViewRef) {
+            LaunchedEffect(attemptTrigger, webViewRef, sessionLoaded, initialUrlLoaded) {
                 val wv = webViewRef ?: return@LaunchedEffect
-                if (isSharedAppSession) {
-                    autoLoginStatus = "تم فتح صفحة الراوتر باستخدام جلسة التطبيق النشطة (بدون إعادة إدخال البيانات)."
-                    return@LaunchedEffect
-                }
-                if (savedPass.isBlank()) {
-                    autoLoginStatus = "الجلسة غير متاحة حالياً — أعد الاتصال بالراوتر من التطبيق لتحديث الجلسة."
-                    return@LaunchedEffect
-                }
+                if (!sessionLoaded || !initialUrlLoaded) return@LaunchedEffect
                 val force = forceNextAttempt
                 forceNextAttempt = false
                 if (autoLoginPausedAfterLogout && !force) {
                     return@LaunchedEffect
                 }
                 autoLoginPausedAfterLogout = false
+
+                // Shared session path for Zyxel API routers: verify after load & renew once if expired (no password injected)
+                if (profile.modelType.isFullZyxelApi && !force) {
+                    val checkJs = buildCheckLoginFormVisibleScript()
+                    var detectedState = "LOADING"
+                    val maxCheckTicks = if (isRemote) 18 else 14
+                    for (tick in 0 until maxCheckTicks) {
+                        val currentUrl = wv.url
+                        if (isAllowedHost(currentUrl)) {
+                            val checkRes = kotlinx.coroutines.suspendCancellableCoroutine<String> { cont ->
+                                wv.evaluateJavascript(checkJs) { raw ->
+                                    if (cont.isActive) cont.resume(raw.orEmpty().trim('"'))
+                                }
+                            }
+                            if (checkRes == "LOGGED_IN" || checkRes == "LOGIN_FORM" || checkRes == "DUPLICATED") {
+                                detectedState = checkRes
+                                break
+                            }
+                        }
+                        kotlinx.coroutines.delay(450)
+                    }
+                    when (detectedState) {
+                        "LOGGED_IN" -> {
+                            autoLoginStatus = if (hasSharedCookie) {
+                                "تم فتح صفحة الراوتر بجلسة التطبيق النشطة ✓"
+                            } else {
+                                "صفحة الراوتر جاهزة ✓"
+                            }
+                            return@LaunchedEffect
+                        }
+                        "DUPLICATED" -> {
+                            autoLoginStatus = "الجلسة ما زالت مشغولة (Duplicated login) — اضغط تحديث أو دخول تلقائي بعد ثوانٍ"
+                            return@LaunchedEffect
+                        }
+                        "LOGIN_FORM" -> {
+                            if (!recoveryUsed) {
+                                recoveryUsed = true
+                                autoLoginStatus = "انتهت الجلسة المحفوظة — جارٍ تجديد الدخول من الخزنة..."
+                                val renewed = onRenewSession()
+                                if (renewed) {
+                                    val fresh = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching { store.loadZyxelSession(sharedSessionKey) }.getOrNull()
+                                    }
+                                    if (fresh != null && fresh.cookieHeader.isNotBlank()) {
+                                        sharedSession = fresh
+                                        injectCookiesIntoManager(fresh.cookieHeader, clearFirst = true)
+                                        autoLoginStatus = "تم تجديد الجلسة — جارٍ إعادة تحميل صفحة الراوتر..."
+                                        wv.loadUrl(url)
+                                        return@LaunchedEffect
+                                    }
+                                }
+                                autoLoginStatus = "تعذر تجديد الجلسة تلقائياً — اضغط «دخول تلقائي» أو أعد الاتصال من التطبيق."
+                            } else {
+                                autoLoginStatus = "ظهرت صفحة الدخول بعد تجديد الجلسة — اضغط «دخول تلقائي» للمتابعة."
+                            }
+                            return@LaunchedEffect
+                        }
+                        else -> {
+                            autoLoginStatus = "تم تحميل الصفحة — تحقق من حالتها أو اضغط تحديث."
+                            return@LaunchedEffect
+                        }
+                    }
+                }
+
+                // Fallback auto-login (non-Zyxel router or explicit user tap on "دخول تلقائي")
+                val creds = onLoadVaultCredentials(profile.id)
+                if (creds == null || creds.second.isBlank()) {
+                    autoLoginStatus = "الدخول التلقائي غير متاح — لا توجد كلمة مرور محفوظة في الخزنة لهذا الراوتر."
+                    return@LaunchedEffect
+                }
+                val vaultUser = creds.first
+                val vaultPass = creds.second
                 var lastDiag = ""
                 var postLoadAttempts = 0
                 val maxTotalTicks = if (isRemote) 120 else 60 // up to 60s remote / 30s local
@@ -1275,7 +1526,7 @@ fun RouterWebScreen(
                                 "جارٍ تحميل صفحة الراوتر... ($loadProgress%)"
                             }
                         }
-                        val js = buildRouterAutoLoginScript(savedUser, savedPass, force = force)
+                        val js = buildRouterAutoLoginScript(vaultUser, vaultPass, force = force)
                         val result = kotlinx.coroutines.suspendCancellableCoroutine<String> { cont ->
                             wv.evaluateJavascript(js) { raw ->
                                 if (cont.isActive) cont.resume(raw.orEmpty().trim('"'))
@@ -1293,7 +1544,7 @@ fun RouterWebScreen(
                                     kotlinx.coroutines.delay(8)
                                 }
                                 val kcm = android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD)
-                                for (ch in savedPass) {
+                                for (ch in vaultPass) {
                                     val events = kcm.getEvents(charArrayOf(ch))
                                     if (events != null && events.isNotEmpty()) {
                                         for (ev in events) {
@@ -1306,7 +1557,7 @@ fun RouterWebScreen(
                                     kotlinx.coroutines.delay(24)
                                 }
                                 kotlinx.coroutines.delay(220)
-                                val clickJs = buildClickLoginAfterTypingScript(savedPass.length)
+                                val clickJs = buildClickLoginAfterTypingScript(vaultPass.length)
                                 val clickRes = kotlinx.coroutines.suspendCancellableCoroutine<String> { cont ->
                                     wv.evaluateJavascript(clickJs) { raw ->
                                         if (cont.isActive) cont.resume(raw.orEmpty().trim('"'))
@@ -1430,9 +1681,15 @@ fun RouterWebScreen(
                 )
                 AssistChip(
                     onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("pass", savedPass))
-                        autoLoginStatus = "تم نسخ كلمة المرور"
+                        scope.launch {
+                            val creds = onLoadVaultCredentials(profile.id)
+                            if (!creds?.second.isNullOrBlank()) {
+                                copySecretToClipboard("pass", creds!!.second)
+                                autoLoginStatus = "تم نسخ كلمة المرور"
+                            } else {
+                                autoLoginStatus = "لا توجد كلمة مرور محفوظة في الخزنة لهذا الراوتر"
+                            }
+                        }
                     },
                     label = { Text("الباسورد", fontSize = 11.sp) }
                 )
@@ -1440,9 +1697,10 @@ fun RouterWebScreen(
                     onClick = {
                         errorMsg = null
                         autoLoginPausedAfterLogout = false
-                        autoLoginStatus = "جارٍ التحديث والدخول تلقائياً..."
+                        recoveryUsed = false
+                        autoLoginStatus = "جارٍ التحديث والتحقق من الجلسة..."
+                        sharedSession?.cookieHeader?.takeIf { it.isNotBlank() }?.let { injectCookiesIntoManager(it, clearFirst = false) }
                         webViewRef?.loadUrl(url)
-                        forceNextAttempt = true
                         attemptTrigger++
                     },
                     label = { Text("تحديث", fontSize = 11.sp) }
@@ -1451,12 +1709,13 @@ fun RouterWebScreen(
                     enabled = !isLoggingOutWeb,
                     onClick = {
                         autoLoginPausedAfterLogout = true
-                        autoLoginStatus = "جارٍ تسجيل الخروج من الراوتر..."
-                        performWebLogoutAndExit {
+                        recoveryUsed = true
+                        autoLoginStatus = "جارٍ تسجيل الخروج وتحرير الجلسة..."
+                        performExplicitLogoutAndRelease {
                             autoLogoutTriggered = false
                             errorMsg = null
                             webViewRef?.loadUrl(url)
-                            autoLoginStatus = "تم تسجيل الخروج من الراوتر ✓ (اضغط دخول تلقائي للدخول مجدداً)"
+                            autoLoginStatus = "تم تسجيل الخروج وتحرير الجلسة ✓ (اضغط دخول تلقائي للدخول مجدداً)"
                         }
                     },
                     label = { Text("تسجيل خروج", fontSize = 11.sp, color = NcColors.DangerRose) }
@@ -1577,24 +1836,10 @@ fun RouterWebScreen(
                                     }
                                 }
                             }
-                            if (sharedSession != null && sharedSession.cookieHeader.isNotBlank()) {
-                                runCatching {
-                                    val cm = android.webkit.CookieManager.getInstance()
-                                    cm.setAcceptCookie(true)
-                                    sharedSession.cookieHeader.split(";")
-                                        .map { it.trim() }
-                                        .filter { it.contains("=") }
-                                        .forEach { cookie ->
-                                            cm.setCookie(url, "$cookie; Path=/")
-                                        }
-                                    cm.flush()
-                                }
-                            }
-                            loadUrl(url)
                         }
                     },
                     onRelease = { wv ->
-                        if (!autoLogoutTriggered && !isSharedAppSession) {
+                        if (!autoLogoutTriggered && !hasSharedCookie) {
                             autoLogoutTriggered = true
                             val ck = runCatching { android.webkit.CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
                             if (ck.isNotBlank()) {
