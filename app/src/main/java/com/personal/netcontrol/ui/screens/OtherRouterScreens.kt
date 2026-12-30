@@ -607,7 +607,7 @@ private fun buildRouterAutoLoginScript(username: String, password: String, force
                     if (!bestPw) {
                         for (var r2 = 0; r2 < roots.length; r2++) {
                             try {
-                                var p = roots[r2].querySelector('#txt_Password, #Frm_Password, #loginpp, #pc-login-password, #userpassword, #password, input[type="password"]');
+                                var p = roots[r2].querySelector('$LOGIN_PW_SELECTOR');
                                 if (p && !p.disabled) {
                                     bestPw = p;
                                     bestRoot = roots[r2];
@@ -837,23 +837,31 @@ private fun buildClickLoginAfterTypingScript(expectedPwLen: Int): String {
     """.trimIndent()
 }
 
+private const val LOGIN_PW_SELECTOR =
+    "input[type=\"password\"], #txt_Password, #Frm_Password, #loginpp, #pc-login-password, #userpassword, #password"
+
 private fun buildCheckLoginFormVisibleScript(): String {
     return """
         (function() {
             try {
                 var roots = [document];
+                var hasUnreadableIframe = false;
                 try {
                     var frames = document.querySelectorAll('iframe, frame');
                     for (var f = 0; f < frames.length; f++) {
                         try {
                             var fd = frames[f].contentDocument || (frames[f].contentWindow && frames[f].contentWindow.document);
                             if (fd) roots.push(fd);
-                        } catch (e) {}
+                            else hasUnreadableIframe = true;
+                        } catch (e) {
+                            hasUnreadableIframe = true;
+                        }
                     }
                 } catch (e) {}
 
-                var pwSelector = 'input[type="password"], #txt_Password, #Frm_Password, #loginpp, #pc-login-password, #userpassword, #password';
-                var loggedInSelector = '#logout, .logout, [id*="logout" i], [class*="logout" i], [href*="logout" i], [onclick*="logout" i], #header_logout, #menu, #mainMenu, #sideMenu, #leftMenu, #topMenu, #sidebar, .sidebar, #dashboard, #home_page';
+                var pwSelector = '$LOGIN_PW_SELECTOR';
+                var logoutSelector = '#logout, .logout, [id*="logout" i], [class*="logout" i], [href*="logout" i], [onclick*="logout" i], #header_logout';
+                var navSelector = '#menu, #mainMenu, #sideMenu, #leftMenu, #topMenu, #sidebar, .sidebar, #dashboard, #home_page';
                 var errorHints = [
                     '504 gateway', 'gateway time-out', 'gateway timeout',
                     '502 bad gateway', 'bad gateway',
@@ -868,7 +876,8 @@ private fun buildCheckLoginFormVisibleScript(): String {
                 };
 
                 var hasErrorPage = false;
-                var hasPositiveLogin = false;
+                var hasExplicitLogout = false;
+                var hasGenericNav = false;
 
                 for (var r = 0; r < roots.length; r++) {
                     var rt = roots[r];
@@ -905,28 +914,42 @@ private fun buildCheckLoginFormVisibleScript(): String {
                         }
                     }
 
-                    if (!hasPositiveLogin) {
+                    if (!hasExplicitLogout) {
                         try {
-                            var navHits = rt.querySelectorAll(loggedInSelector);
-                            for (var n = 0; n < navHits.length; n++) {
-                                if (isVis(navHits[n])) {
-                                    hasPositiveLogin = true;
+                            var loHits = rt.querySelectorAll(logoutSelector);
+                            for (var l = 0; l < loHits.length; l++) {
+                                if (isVis(loHits[l])) {
+                                    hasExplicitLogout = true;
                                     break;
                                 }
                             }
                         } catch (e2) {}
                     }
-                    if (!hasPositiveLogin) {
+                    if (!hasExplicitLogout) {
                         if (bodyLow.indexOf('logout') >= 0 || bodyLow.indexOf('log out') >= 0 || bodyLow.indexOf('sign out') >= 0 || bodyLow.indexOf('تسجيل الخروج') >= 0) {
-                            hasPositiveLogin = true;
+                            hasExplicitLogout = true;
                         }
+                    }
+                    if (!hasGenericNav && !hasUnreadableIframe) {
+                        try {
+                            var navHits = rt.querySelectorAll(navSelector);
+                            for (var n = 0; n < navHits.length; n++) {
+                                if (isVis(navHits[n])) {
+                                    hasGenericNav = true;
+                                    break;
+                                }
+                            }
+                        } catch (e3) {}
                     }
                 }
 
+                // Prefer positive logged-in signal before errorHints so router logs mentioning "Connection refused" aren't misread as error pages.
+                // When a cross-origin/unreadable iframe exists, require an explicit logout signal rather than generic nav elements.
+                var hasPositiveLogin = hasExplicitLogout || (!hasUnreadableIframe && hasGenericNav);
+                if (hasPositiveLogin) return 'LOGGED_IN';
                 if (hasErrorPage) return 'ERROR_PAGE';
                 var topText = ((document.body && document.body.innerText) || '').trim();
                 if (topText.length < 10) return 'LOADING';
-                if (hasPositiveLogin) return 'LOGGED_IN';
                 return 'LOADING';
             } catch (e) {
                 return 'LOADING';
@@ -940,7 +963,7 @@ private fun buildRouterAutoLogoutScript(): String {
         (function() {
             try {
                 // Skip if still on login page
-                var loginInputs = document.querySelectorAll('input[type="password"], #txt_Password, #Frm_Password, #loginpp');
+                var loginInputs = document.querySelectorAll('$LOGIN_PW_SELECTOR');
                 for (var li = 0; li < loginInputs.length; li++) {
                     var el = loginInputs[li];
                     if (el.offsetParent !== null || (el.getClientRects && el.getClientRects().length > 0)) {
