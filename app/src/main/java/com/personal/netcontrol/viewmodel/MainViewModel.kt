@@ -559,12 +559,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun isLocallyAdministeredMac(mac: String): Boolean {
+        val parts = mac.trim().split(":", "-")
+        if (parts.isEmpty()) return false
+        val firstByte = parts[0].toIntOrNull(16) ?: return false
+        return (firstByte and 0x02) != 0
+    }
+
+    private fun normalizeKnownHostKey(hostName: String): String {
+        val n = hostName.trim().lowercase()
+        if (n.isBlank() || n == "*" || n == "unknown" || n == "جهاز متصل" || n == "جهاز غير معروف" || n.startsWith("android-")) {
+            return ""
+        }
+        return n
+    }
+
     private fun applyDevicesWithNewDetection(routerId: String, onlineDevices: List<ConnectedDevice>) {
-        val prevKnown = if (routerId.isNotBlank()) {
-            runCatching { store.loadDeviceHistory(routerId).map { it.macAddress.lowercase() }.toSet() }.getOrDefault(emptySet())
-        } else emptySet()
+        val prevHistory = if (routerId.isNotBlank()) {
+            runCatching { store.loadDeviceHistory(routerId) }.getOrDefault(emptyList())
+        } else emptyList()
+        val prevKnown = prevHistory.map { it.macAddress.lowercase() }.toSet()
+        val prevKnownHosts = prevHistory.mapNotNull { normalizeKnownHostKey(it.hostName).takeIf { k -> k.isNotBlank() } }.toSet()
         val newDevs = if (prevKnown.isNotEmpty()) {
-            onlineDevices.filter { it.isActive && it.macAddress.isNotBlank() && it.macAddress.lowercase() !in prevKnown }
+            onlineDevices.filter { d ->
+                if (!d.isActive || d.macAddress.isBlank()) return@filter false
+                val macLower = d.macAddress.lowercase()
+                if (macLower in prevKnown) return@filter false
+                val isRand = d.identitySource == "randomized_mac" || isLocallyAdministeredMac(d.macAddress)
+                val hostKey = normalizeKnownHostKey(d.hostName)
+                // Known phone/device rotating its private Wi-Fi MAC -> suppress false new-device alert
+                if (isRand && hostKey.isNotBlank() && hostKey in prevKnownHosts) return@filter false
+                // Unknown locally-administered MAC without matching hostname -> avoid immediate false-positive alert spam
+                if (isRand && hostKey.isBlank()) return@filter false
+                true
+            }
         } else emptyList()
         val mergedHistory = if (routerId.isNotBlank()) {
             runCatching { store.mergeDeviceHistory(routerId, onlineDevices) }.getOrNull()
@@ -572,9 +600,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val persistedPending = if (routerId.isNotBlank()) {
             runCatching { store.loadPendingNewDevices(routerId) }.getOrDefault(emptyList())
         } else emptyList()
+        // Drop stale pending alerts whose hostname is already known (e.g. rotated private MAC)
         val combinedPending = (persistedPending + _uiState.value.newlyDetectedDevices + newDevs)
             .distinctBy { it.macAddress.lowercase() }
-        if (routerId.isNotBlank() && combinedPending.isNotEmpty()) {
+            .filterNot { d ->
+                val isRand = d.identitySource == "randomized_mac" || isLocallyAdministeredMac(d.macAddress)
+                val hostKey = normalizeKnownHostKey(d.hostName)
+                isRand && hostKey.isNotBlank() && hostKey in prevKnownHosts
+            }
+        if (routerId.isNotBlank()) {
             runCatching { store.savePendingNewDevices(routerId, combinedPending) }
         }
         _uiState.update {
