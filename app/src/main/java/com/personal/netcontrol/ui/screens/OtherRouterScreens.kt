@@ -851,24 +851,83 @@ private fun buildCheckLoginFormVisibleScript(): String {
                         } catch (e) {}
                     }
                 } catch (e) {}
+
+                var pwSelector = 'input[type="password"], #txt_Password, #Frm_Password, #loginpp, #pc-login-password, #userpassword, #password';
+                var loggedInSelector = '#logout, .logout, [id*="logout" i], [class*="logout" i], [href*="logout" i], [onclick*="logout" i], #header_logout, #menu, #mainMenu, #sideMenu, #leftMenu, #topMenu, #sidebar, .sidebar, #dashboard, #home_page';
+                var errorHints = [
+                    '504 gateway', 'gateway time-out', 'gateway timeout',
+                    '502 bad gateway', 'bad gateway',
+                    '503 service unavailable', 'service unavailable',
+                    '500 internal server error', 'internal server error',
+                    '404 not found', '403 forbidden',
+                    'connection refused', 'unable to connect',
+                    'this site can\'t be reached', 'err_connection'
+                ];
+                var isVis = function(el) {
+                    return !!(el && (el.offsetParent !== null || (el.getClientRects && el.getClientRects().length > 0)));
+                };
+
+                var hasErrorPage = false;
+                var hasPositiveLogin = false;
+
                 for (var r = 0; r < roots.length; r++) {
                     var rt = roots[r];
-                    var pws = rt.querySelectorAll('input[type="password"], #txt_Password, #Frm_Password, #loginpp');
+                    var pws = rt.querySelectorAll(pwSelector);
                     for (var i = 0; i < pws.length; i++) {
-                        var el = pws[i];
-                        if (el.offsetParent !== null || (el.getClientRects && el.getClientRects().length > 0)) {
+                        if (isVis(pws[i]) && !pws[i].disabled) {
                             return 'LOGIN_FORM';
                         }
                     }
+
+                    // Match JS-masked text password fields (e.g. WE Egypt Zyxel VMG3625-T50B V550)
+                    var textInputs = rt.querySelectorAll('input[type="text"], input:not([type])');
+                    for (var t = 0; t < textInputs.length; t++) {
+                        var ti = textInputs[t];
+                        if (!isVis(ti) || ti.disabled) continue;
+                        var hints = ((ti.id || '') + ' ' + (ti.name || '') + ' ' + (ti.placeholder || '') + ' ' + (ti.getAttribute('aria-label') || '') + ' ' + (ti.className || '')).toLowerCase();
+                        if (hints.indexOf('pass') >= 0 || hints.indexOf('pwd') >= 0) {
+                            return 'LOGIN_FORM';
+                        }
+                    }
+
                     var bodyLow = ((rt.body && rt.body.innerText) || '').toLowerCase();
-                    if (bodyLow.indexOf('duplicated login') >= 0) return 'DUPLICATED';
+                    if (bodyLow.indexOf('duplicated login') >= 0 || bodyLow.indexOf('duplicate login') >= 0) {
+                        return 'DUPLICATED';
+                    }
                     if (bodyLow.indexOf('user name') >= 0 && bodyLow.indexOf('password') >= 0 && rt.querySelectorAll('input').length <= 4) {
                         return 'LOGIN_FORM';
                     }
+
+                    for (var e = 0; e < errorHints.length; e++) {
+                        if (bodyLow.indexOf(errorHints[e]) >= 0) {
+                            hasErrorPage = true;
+                            break;
+                        }
+                    }
+
+                    if (!hasPositiveLogin) {
+                        try {
+                            var navHits = rt.querySelectorAll(loggedInSelector);
+                            for (var n = 0; n < navHits.length; n++) {
+                                if (isVis(navHits[n])) {
+                                    hasPositiveLogin = true;
+                                    break;
+                                }
+                            }
+                        } catch (e2) {}
+                    }
+                    if (!hasPositiveLogin) {
+                        if (bodyLow.indexOf('logout') >= 0 || bodyLow.indexOf('log out') >= 0 || bodyLow.indexOf('sign out') >= 0 || bodyLow.indexOf('تسجيل الخروج') >= 0) {
+                            hasPositiveLogin = true;
+                        }
+                    }
                 }
+
+                if (hasErrorPage) return 'ERROR_PAGE';
                 var topText = ((document.body && document.body.innerText) || '').trim();
                 if (topText.length < 10) return 'LOADING';
-                return 'LOGGED_IN';
+                if (hasPositiveLogin) return 'LOGGED_IN';
+                return 'LOADING';
             } catch (e) {
                 return 'LOADING';
             }
@@ -1454,7 +1513,7 @@ fun RouterWebScreen(
                                     if (cont.isActive) cont.resume(raw.orEmpty().trim('"'))
                                 }
                             }
-                            if (checkRes == "LOGGED_IN" || checkRes == "LOGIN_FORM" || checkRes == "DUPLICATED") {
+                            if (checkRes == "LOGGED_IN" || checkRes == "LOGIN_FORM" || checkRes == "DUPLICATED" || checkRes == "ERROR_PAGE") {
                                 detectedState = checkRes
                                 break
                             }
@@ -1468,6 +1527,10 @@ fun RouterWebScreen(
                             } else {
                                 "صفحة الراوتر جاهزة ✓"
                             }
+                            return@LaunchedEffect
+                        }
+                        "ERROR_PAGE" -> {
+                            autoLoginStatus = "عرض الراوتر صفحة خطأ مؤقتة (504/500/تعذر التحميل) — اضغط تحديث للمحاولة مجدداً."
                             return@LaunchedEffect
                         }
                         "DUPLICATED" -> {
@@ -1715,7 +1778,7 @@ fun RouterWebScreen(
                             autoLogoutTriggered = false
                             errorMsg = null
                             webViewRef?.loadUrl(url)
-                            autoLoginStatus = "تم تسجيل الخروج وتحرير الجلسة ✓ (اضغط دخول تلقائي للدخول مجدداً)"
+                            autoLoginStatus = "تم تسجيل الخروج وتحرير الجلسة ✓ (أعد الاتصال من التطبيق ثم افتح الصفحة)"
                         }
                     },
                     label = { Text("تسجيل خروج", fontSize = 11.sp, color = NcColors.DangerRose) }
