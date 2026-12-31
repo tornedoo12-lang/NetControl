@@ -18,7 +18,11 @@ class UnsafeRouterPathUnitTest {
             "/cgi-bin/wps",
             "/cgi-bin/DAL?oid=wps",
             "/cgi-bin/Wireless?action=WlWpsEnable",
-            "/cgi-bin/Wireless?action=pair_device"
+            "/cgi-bin/Wireless?action=pair_device",
+            "/cgi-bin/%77ps_handle",
+            "/cgi-bin/%2577ps_handle",
+            "/cgi-bin/Wireless?action=Wl%57psPBC",
+            "/cgi-bin/Wireless?action=%2570airing"
         )
         blocked.forEach { path ->
             assertTrue("Expected path to be blocked: $path", LocalNetworkClient.isUnsafeRouterPath(path))

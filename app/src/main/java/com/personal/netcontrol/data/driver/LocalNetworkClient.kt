@@ -45,10 +45,22 @@ object LocalNetworkClient {
         }
     }
 
+    class BlockedRouterPathException(message: String) : java.io.IOException(message)
+
     val UNSAFE_DISCOVERY_REGEX = Regex("(wps|pbc|pair|stapin)", RegexOption.IGNORE_CASE)
 
-    fun isUnsafeRouterPath(pathOrUrl: String): Boolean =
-        UNSAFE_DISCOVERY_REGEX.containsMatchIn(pathOrUrl)
+    fun isUnsafeRouterPath(pathOrUrl: String): Boolean {
+        var current = pathOrUrl
+        for (i in 0 until 5) {
+            if (UNSAFE_DISCOVERY_REGEX.containsMatchIn(current)) return true
+            val decoded = runCatching {
+                java.net.URLDecoder.decode(current, "UTF-8")
+            }.getOrDefault(current)
+            if (decoded == current) break
+            current = decoded
+        }
+        return UNSAFE_DISCOVERY_REGEX.containsMatchIn(current)
+    }
 
     fun buildLanClient(
         targetHost: String,
@@ -128,13 +140,13 @@ object LocalNetworkClient {
                 val req = chain.request()
                 val reqTarget = req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
                 if (isUnsafeRouterPath(reqTarget)) {
-                    throw java.io.IOException("Blocked unsafe router path")
+                    throw BlockedRouterPathException("تم حجب مسار غير آمن قبل إرساله للراوتر.")
                 }
                 val resp = chain.proceed(req)
                 val location = resp.header("Location")
                 if (resp.isRedirect && !location.isNullOrBlank() && isUnsafeRouterPath(location)) {
                     resp.close()
-                    throw java.io.IOException("Blocked unsafe redirect target")
+                    throw BlockedRouterPathException("تم حجب تحويل (redirect) إلى مسار غير آمن.")
                 }
                 resp
             }

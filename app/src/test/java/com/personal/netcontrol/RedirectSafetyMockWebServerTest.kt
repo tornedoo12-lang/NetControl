@@ -42,13 +42,13 @@ class RedirectSafetyMockWebServerTest {
             .get()
             .build()
 
-        var threw = false
+        var blocked = false
         try {
             client.newCall(req).execute().use { }
-        } catch (_: IOException) {
-            threw = true
+        } catch (_: LocalNetworkClient.BlockedRouterPathException) {
+            blocked = true
         }
-        assertTrue("Expected redirect to WlWpsPBC to be blocked", threw)
+        assertTrue("Expected BlockedRouterPathException for redirect to WlWpsPBC", blocked)
         assertEquals("Blocked target must never be requested", 1, server.requestCount)
     }
 
@@ -63,13 +63,34 @@ class RedirectSafetyMockWebServerTest {
             .get()
             .build()
 
-        var threw = false
+        var blocked = false
         try {
             client.newCall(req).execute().use { }
-        } catch (_: IOException) {
-            threw = true
+        } catch (_: LocalNetworkClient.BlockedRouterPathException) {
+            blocked = true
         }
-        assertTrue("Expected direct WlWpsStaPin request to be blocked", threw)
+        assertTrue("Expected BlockedRouterPathException for direct WlWpsStaPin", blocked)
+        assertEquals("Server must receive zero requests", 0, server.requestCount)
+    }
+
+    @Test
+    fun blocksDoubleEncodedWpsPathBeforeWire() {
+        val client = LocalNetworkClient.buildLanClient(
+            targetHost = server.hostName,
+            allowCleartext = true
+        )
+        val req = Request.Builder()
+            .url(server.url("/cgi-bin/%2577ps_handle"))
+            .get()
+            .build()
+
+        var blocked = false
+        try {
+            client.newCall(req).execute().use { }
+        } catch (_: LocalNetworkClient.BlockedRouterPathException) {
+            blocked = true
+        }
+        assertTrue("Expected BlockedRouterPathException for double-encoded %2577ps_handle", blocked)
         assertEquals("Server must receive zero requests", 0, server.requestCount)
     }
 

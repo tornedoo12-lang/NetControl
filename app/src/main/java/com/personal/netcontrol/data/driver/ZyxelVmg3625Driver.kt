@@ -275,7 +275,7 @@ class ZyxelVmg3625Driver(
         verboseLog: Boolean = true,
         readTimeoutSec: Long? = null
     ): DriverResult<JSONObject> = withContext(Dispatchers.IO) {
-        if (UNSAFE_DISCOVERY_REGEX.containsMatchIn(path)) {
+        if (LocalNetworkClient.isUnsafeRouterPath(path)) {
             log("Blocked unsafe path in rawRequest: [$path]")
             return@withContext DriverResult.Error("تم حجب مسار غير آمن قبل إرساله للراوتر.")
         }
@@ -377,6 +377,10 @@ class ZyxelVmg3625Driver(
                         kotlinx.coroutines.delay(600L)
                         continue
                     }
+                } catch (e: LocalNetworkClient.BlockedRouterPathException) {
+                    val blockedMsg = e.message.orEmpty().ifBlank { "تم حجب مسار غير آمن قبل إرساله للراوتر." }
+                    log("$upperMethod $path BLOCKED: $blockedMsg")
+                    return@withLock DriverResult.Error(blockedMsg, blockedMsg)
                 } catch (e: Throwable) {
                     lastError = e
                     val isTransientTimeout = e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException

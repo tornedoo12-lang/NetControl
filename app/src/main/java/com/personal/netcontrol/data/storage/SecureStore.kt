@@ -365,6 +365,7 @@ class SecureStore(context: Context) {
         val key: String,
         val label: String,
         val macs: List<String>,
+        val isTrusted: Boolean = false,
         val alert: Boolean = false
     )
 
@@ -386,12 +387,15 @@ class SecureStore(context: Context) {
                         if (mc.isNotBlank()) macs.add(mc)
                     }
                 }
+                val isAlert = o.optBoolean("alert", false)
+                val isTrustedVal = if (o.has("isTrusted")) o.optBoolean("isTrusted", false) else !isAlert
                 list.add(
                     TrustedDeviceRecord(
                         key = key,
                         label = o.optString("label", key),
-                        macs = macs.distinct().take(3),
-                        alert = o.optBoolean("alert", false)
+                        macs = macs.distinct().take(20),
+                        isTrusted = isTrustedVal,
+                        alert = isAlert
                     )
                 )
             }
@@ -404,12 +408,13 @@ class SecureStore(context: Context) {
         val arr = org.json.JSONArray()
         records.forEach { rec ->
             val macArr = org.json.JSONArray()
-            rec.macs.distinct().take(3).forEach { macArr.put(it.lowercase()) }
+            rec.macs.distinct().take(20).forEach { macArr.put(it.lowercase()) }
             arr.put(
                 org.json.JSONObject().apply {
                     put("key", rec.key)
                     put("label", rec.label)
                     put("macs", macArr)
+                    put("isTrusted", rec.isTrusted)
                     put("alert", rec.alert)
                 }
             )

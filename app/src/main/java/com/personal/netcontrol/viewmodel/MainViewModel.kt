@@ -597,7 +597,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val prev = current[idx]
             current[idx] = prev.copy(
                 label = device.hostName.ifBlank { prev.label },
-                macs = (listOf(macLower) + prev.macs).distinct().take(3)
+                macs = (listOf(macLower) + prev.macs).distinct().take(20),
+                isTrusted = true
             )
         } else {
             current.add(
@@ -605,6 +606,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     key = key,
                     label = device.hostName.ifBlank { macLower },
                     macs = listOf(macLower),
+                    isTrusted = true,
                     alert = false
                 )
             )
@@ -627,10 +629,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         var trustedDirty = false
 
         val prevKnown = prevHistory.map { it.macAddress.lowercase() }.toSet()
-        val trustedMacs = trustedRecords.flatMap { it.macs }.map { it.lowercase() }.toSet()
-        val trustedKeys = trustedRecords.map { it.key }.toSet()
+        // Only records with isTrusted == true suppress new-device alerts; alert-only records never grant trust.
+        val approvedRecords = trustedRecords.filter { it.isTrusted }
+        val trustedMacs = approvedRecords.flatMap { it.macs }.map { it.lowercase() }.toSet()
+        val trustedKeys = approvedRecords.map { it.key }.toSet()
 
-        val newDevs = if (prevKnown.isNotEmpty() || trustedRecords.isNotEmpty()) {
+        val newDevs = if (prevKnown.isNotEmpty() || approvedRecords.isNotEmpty()) {
             onlineDevices.filter { d ->
                 if (!d.isActive || d.macAddress.isBlank()) return@filter false
                 val macLower = d.macAddress.lowercase()
@@ -638,10 +642,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val key = buildTrustedDeviceKey(d)
                 // Only suppress alert on randomized MAC when explicitly approved by the user in trusted_devices_$routerId
                 if (key.isNotBlank() && key in trustedKeys) {
-                    val idx = trustedRecords.indexOfFirst { it.key == key }
+                    val idx = trustedRecords.indexOfFirst { it.key == key && it.isTrusted }
                     if (idx >= 0) {
                         val rec = trustedRecords[idx]
-                        trustedRecords[idx] = rec.copy(macs = (listOf(macLower) + rec.macs).distinct().take(3))
+                        trustedRecords[idx] = rec.copy(macs = (listOf(macLower) + rec.macs).distinct().take(20))
                         trustedDirty = true
                     }
                     return@filter false
@@ -772,7 +776,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val prev = records[idx]
                 enabled = !prev.alert
                 records[idx] = prev.copy(
-                    macs = (listOf(macLower) + prev.macs).distinct().take(3),
+                    macs = (listOf(macLower) + prev.macs).distinct().take(20),
                     alert = enabled
                 )
             } else {
@@ -782,6 +786,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         key = key,
                         label = device?.hostName?.ifBlank { macLower } ?: macLower,
                         macs = listOf(macLower),
+                        isTrusted = false,
                         alert = enabled
                     )
                 )
