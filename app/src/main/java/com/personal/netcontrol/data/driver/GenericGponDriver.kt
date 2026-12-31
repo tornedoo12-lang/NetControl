@@ -161,9 +161,7 @@ class GenericGponDriver(
     override suspend fun deleteLocalDnsEntry(index: Int): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
     override suspend fun getSystemTimeConfig(): DriverResult<SystemTimeConfig> = DriverResult.Error(smartWebNotice())
     override suspend fun updateSystemTimeConfig(config: SystemTimeConfig): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
-    override suspend fun getManagementServices(): DriverResult<ManagementServiceStatus> = DriverResult.Success(
-        ManagementServiceStatus(httpLan = !profile.useHttps, httpsLan = profile.useHttps)
-    )
+    override suspend fun getManagementServices(): DriverResult<ManagementServiceStatus> = DriverResult.Error(smartWebNotice())
     override suspend fun updateHttpsRemoteAccess(enabled: Boolean, port: Int): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
     override suspend fun getRouterLogs(): DriverResult<List<String>> = DriverResult.Success(_logs.toList())
     override suspend fun reboot(): DriverResult<Unit> = DriverResult.Error(smartWebNotice())

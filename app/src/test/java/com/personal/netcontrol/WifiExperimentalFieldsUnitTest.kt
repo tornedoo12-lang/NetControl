@@ -195,5 +195,59 @@ class WifiExperimentalFieldsUnitTest {
         assertTrue(driver.getLanDhcpConfig() is DriverResult.Error)
         assertTrue(driver.getFirewallConfig() is DriverResult.Error)
         assertTrue(driver.getSystemTimeConfig() is DriverResult.Error)
+        assertTrue(driver.getManagementServices() is DriverResult.Error)
+    }
+
+    @Test
+    fun `changedOnly payload never leaks AutoChannelEnable during SecurityMode or bandwidth change`() {
+        val matched = JSONObject()
+            .put("SSID", "Home5G")
+            .put("AutoChannelEnable", false)
+            .put("channel", 48)
+            .put("bandwidth", "40MHz")
+            .put("SecurityMode", "WPA2-Personal")
+            .put("X_ZYXEL_Wireless_Mode", "11anac")
+
+        val cfgSec = WifiBandConfig(
+            band = "5GHz",
+            ssid = "Home5G",
+            channel = "Auto",
+            bandwidth = "40MHz",
+            securityMode = "WPA3-SAE"
+        )
+        val payloadSec = ZyxelVmg3625Driver.buildWifiChangedOnlyPayload(
+            targetIndex = 1,
+            config = cfgSec,
+            matched = matched,
+            zyxelMode = "11anac",
+            existingMode = "11anac",
+            isAutoChannel = true, // Simulate stale Auto from UI
+            explicitChannel = null,
+            passChanged = false,
+            bandwidthChanged = false,
+            securityModeChanged = true
+        )
+        assertEquals(2, payloadSec.length())
+        assertEquals(1, payloadSec.getInt("Index"))
+        assertEquals("WPA3-SAE", payloadSec.getString("SecurityMode"))
+        assertFalse(payloadSec.has("AutoChannelEnable"))
+        assertFalse(payloadSec.has("channel"))
+
+        val payloadBw = ZyxelVmg3625Driver.buildWifiChangedOnlyPayload(
+            targetIndex = 5,
+            config = cfgSec.copy(bandwidth = "80MHz", securityMode = "WPA2-Personal"),
+            matched = matched,
+            zyxelMode = "11anac",
+            existingMode = "11anac",
+            isAutoChannel = true,
+            explicitChannel = null,
+            passChanged = false,
+            bandwidthChanged = true,
+            securityModeChanged = false
+        )
+        assertEquals(2, payloadBw.length())
+        assertEquals("80MHz", payloadBw.getString("bandwidth"))
+        assertFalse(payloadBw.has("AutoChannelEnable"))
+        assertFalse(payloadBw.has("channel"))
     }
 }

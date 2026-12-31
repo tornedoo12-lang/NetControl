@@ -136,6 +136,14 @@ class ZyxelVmg3625Driver(
 
             return JSONObject().apply {
                 put("Index", targetIndex)
+                if (bandwidthChanged && !securityModeChanged) {
+                    put("bandwidth", config.bandwidth.trim())
+                    return@apply
+                }
+                if (securityModeChanged && !bandwidthChanged) {
+                    put("SecurityMode", config.securityMode.trim())
+                    return@apply
+                }
                 if (config.ssid.isNotBlank() && config.ssid != oldSsid) put("SSID", config.ssid)
                 if (passChanged) {
                     if (matched?.has("PskDisplay") == true || matched == null) put("PskDisplay", config.password)
@@ -1493,6 +1501,12 @@ class ZyxelVmg3625Driver(
 
         if (bandwidthChanged && securityModeChanged) {
             return DriverResult.Error("لا يمكن تغيير عرض القناة (Bandwidth) ووضع التشفير (SecurityMode/WPA3) معًا في حفظ واحد. غيّر قيمة واحدة فقط ثم احفظ وتحقق منها أولًا.")
+        }
+        val ssidChanged = config.ssid.isNotBlank() && config.ssid != oldSsid
+        val passChangedEarly = config.password.isNotBlank() && config.password != oldPass
+        val channelChanged = matched != null && (oldAuto != isAutoChannel || (explicitChannel != null && explicitChannel != oldChannel))
+        if ((bandwidthChanged || securityModeChanged) && (ssidChanged || passChangedEarly || channelChanged)) {
+            return DriverResult.Error("التغييرات التجريبية (Bandwidth / SecurityMode) يجب تطبيقها منفردة دون دمجها مع تغيير اسم الشبكة أو كلمة المرور أو القناة.")
         }
 
         val isChannelOnly = matched != null &&

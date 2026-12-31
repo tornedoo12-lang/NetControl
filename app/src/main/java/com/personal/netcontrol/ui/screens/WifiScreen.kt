@@ -113,7 +113,7 @@ fun WifiScreen(
     var isHidden by remember(activeBand) { mutableStateOf(activeBand.isHidden) }
     var wps by remember(activeBand) { mutableStateOf(activeBand.wpsEnabled) }
     var bandEnabled by remember(activeBand) { mutableStateOf(activeBand.enabled) }
-    var selectedChannel by remember(bandIndex) { mutableStateOf(normalizeChannelChoice(activeBand.channel)) }
+    var selectedChannel by remember(activeBand) { mutableStateOf(normalizeChannelChoice(activeBand.channel)) }
     var selectedBandwidth by remember(activeBand) { mutableStateOf(activeBand.bandwidth) }
     var selectedSecurityMode by remember(activeBand) { mutableStateOf(activeBand.securityMode) }
 
@@ -445,7 +445,7 @@ fun WifiScreen(
                         }
                         if (activeBand.supportedSecurityModes.isNotEmpty()) {
                             Text(
-                                text = "وضع التشفير / الأمان (WPA3 / SecurityMode) — تجريبي",
+                                text = "وضع التشفير / الأمان (SecurityMode) — تجريبي، غير مُعلن في قدرات الراوتر",
                                 color = NcColors.WarningAmber,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -464,16 +464,25 @@ fun WifiScreen(
                                     )
                                 }
                             }
+                            Text(
+                                text = "ملاحظة اختبار حي (VMG3625-T50B): أُرسل WPA3-SAE ورُفض على 5GHz بـ ZCFG_INVALID_PARAM_VALUE وبقي التشفير WPA2-Personal.",
+                                color = nc.textSecondary.copy(alpha = 0.85f),
+                                fontSize = 9.5.sp
+                            )
                         }
                         val bwChangedUi = activeBand.supportedBandwidths.isNotEmpty() &&
                             !selectedBandwidth.trim().equals(activeBand.bandwidth.trim(), ignoreCase = true)
                         val secChangedUi = activeBand.supportedSecurityModes.isNotEmpty() &&
                             !selectedSecurityMode.trim().equals(activeBand.securityMode.trim(), ignoreCase = true)
-                        val combinedExperimentalError = bwChangedUi && secChangedUi
+                        val ssidChangedUi = ssid.trim() != activeBand.ssid.trim()
+                        val passChangedUi = password != activeBand.password
+                        val chChangedUi = selectedChannel != normalizeChannelChoice(activeBand.channel)
+                        val combinedExperimentalError = (bwChangedUi && secChangedUi) ||
+                            ((bwChangedUi || secChangedUi) && (ssidChangedUi || passChangedUi || chChangedUi))
                         if (activeBand.supportedBandwidths.isNotEmpty() || activeBand.supportedSecurityModes.isNotEmpty()) {
                             Text(
                                 text = if (combinedExperimentalError) {
-                                    "⚠ ممنوع تغيير عرض القناة ووضع التشفير معًا في حفظ واحد — أعد أحدهما لقيمته الحالية أولًا."
+                                    "⚠ ممنوع دمج تعديل عرض القناة أو التشفير مع أي تغيير آخر (اسم الشبكة / كلمة المرور / القناة / أو بعضهما) — غيّر قيمة واحدة فقط."
                                 } else {
                                     "تحذير: غيّر قيمة واحدة فقط في كل حفظ (يفضّل البقاء على 2.4GHz أثناء تجربة 5GHz). سيتم التحقق بإعادة قراءة الإعداد من الراوتر بعد الحفظ."
                                 },
