@@ -2,8 +2,16 @@ package com.personal.netcontrol.data.driver
 
 import com.personal.netcontrol.data.model.*
 
+data class DriverCapabilities(
+    val supportsFullApi: Boolean = false,
+    val supportsChannelScan: Boolean = false,
+    val supportsWifiWrite: Boolean = false,
+    val isExperimental: Boolean = true
+)
+
 interface RouterDriver {
     val diagnosticLog: List<String>
+    val capabilities: DriverCapabilities get() = DriverCapabilities()
 
     suspend fun connectAndLogin(): DriverResult<RouterOverview>
     suspend fun getOverview(): DriverResult<RouterOverview>

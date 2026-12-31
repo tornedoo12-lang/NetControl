@@ -353,21 +353,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     RouterModelType.DEMO -> DemoRouterDriver()
                     RouterModelType.ZYXEL_VMG3625_T50B,
                     RouterModelType.ZYXEL_GPON_PMG,
-                    RouterModelType.ZYXEL_GPON_PX -> ZyxelVmg3625Driver(
+                    RouterModelType.ZYXEL_PMG5317,
+                    RouterModelType.ZYXEL_GPON_PX,
+                    RouterModelType.ZYXEL_DX5401 -> ZyxelVmg3625Driver(
                         full,
                         store,
                         approvedRsaPinSha256 = approvedRsaPinSha256
                     )
                     RouterModelType.HUAWEI_GPON_HG_EG,
+                    RouterModelType.HUAWEI_HG8245H,
                     RouterModelType.HUAWEI_GPON_WIFI6,
+                    RouterModelType.HUAWEI_EG8245H5,
                     RouterModelType.HUAWEI_DG8045,
-                    RouterModelType.HUAWEI_HG630_DG8045 -> HuaweiRouterDriver(full)
+                    RouterModelType.HUAWEI_HG630_DG8045,
+                    RouterModelType.HUAWEI_HG630V2 -> HuaweiRouterDriver(full)
                     RouterModelType.ZTE_GPON_F6XX,
                     RouterModelType.ZTE_GPON_F673_H,
-                    RouterModelType.ZTE_H168N_H188A -> ZteRouterDriver(full)
-                    RouterModelType.TPLINK_GPON -> TpLinkRouterDriver(full)
+                    RouterModelType.ZTE_H1600,
+                    RouterModelType.ZTE_H168N_H188A,
+                    RouterModelType.ZTE_H198A -> ZteRouterDriver(full)
+                    RouterModelType.TPLINK_GPON,
+                    RouterModelType.TPLINK_XC220_G3V,
+                    RouterModelType.TPLINK_TX6610_XZ000 -> TpLinkRouterDriver(full)
                     RouterModelType.FIBERHOME_GPON -> FiberHomeRouterDriver(full)
-                    RouterModelType.NOKIA_GPON -> NokiaRouterDriver(full)
+                    RouterModelType.NOKIA_GPON,
+                    RouterModelType.NOKIA_XS_2426G -> NokiaRouterDriver(full)
                     RouterModelType.GENERIC_GPON_WEB -> GenericGponDriver(full)
                 }
                 driver = newDriver
@@ -505,17 +515,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             RouterModelType.DEMO -> DemoRouterDriver()
             RouterModelType.ZYXEL_VMG3625_T50B,
             RouterModelType.ZYXEL_GPON_PMG,
-            RouterModelType.ZYXEL_GPON_PX -> ZyxelVmg3625Driver(full, store)
+            RouterModelType.ZYXEL_PMG5317,
+            RouterModelType.ZYXEL_GPON_PX,
+            RouterModelType.ZYXEL_DX5401 -> ZyxelVmg3625Driver(full, store)
             RouterModelType.HUAWEI_GPON_HG_EG,
+            RouterModelType.HUAWEI_HG8245H,
             RouterModelType.HUAWEI_GPON_WIFI6,
+            RouterModelType.HUAWEI_EG8245H5,
             RouterModelType.HUAWEI_DG8045,
-            RouterModelType.HUAWEI_HG630_DG8045 -> HuaweiRouterDriver(full)
+            RouterModelType.HUAWEI_HG630_DG8045,
+            RouterModelType.HUAWEI_HG630V2 -> HuaweiRouterDriver(full)
             RouterModelType.ZTE_GPON_F6XX,
             RouterModelType.ZTE_GPON_F673_H,
-            RouterModelType.ZTE_H168N_H188A -> ZteRouterDriver(full)
-            RouterModelType.TPLINK_GPON -> TpLinkRouterDriver(full)
+            RouterModelType.ZTE_H1600,
+            RouterModelType.ZTE_H168N_H188A,
+            RouterModelType.ZTE_H198A -> ZteRouterDriver(full)
+            RouterModelType.TPLINK_GPON,
+            RouterModelType.TPLINK_XC220_G3V,
+            RouterModelType.TPLINK_TX6610_XZ000 -> TpLinkRouterDriver(full)
             RouterModelType.FIBERHOME_GPON -> FiberHomeRouterDriver(full)
-            RouterModelType.NOKIA_GPON -> NokiaRouterDriver(full)
+            RouterModelType.NOKIA_GPON,
+            RouterModelType.NOKIA_XS_2426G -> NokiaRouterDriver(full)
             RouterModelType.GENERIC_GPON_WEB -> GenericGponDriver(full)
         }.also { driver = it }
 

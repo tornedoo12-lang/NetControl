@@ -54,6 +54,14 @@ class ZyxelVmg3625Driver(
     var pendingRsaPinConfirmation: RsaPinPrompt? = null
         private set
 
+    override val capabilities: DriverCapabilities
+        get() = DriverCapabilities(
+            supportsFullApi = true,
+            supportsChannelScan = true,
+            supportsWifiWrite = true,
+            isExperimental = profile.modelType.isExperimental
+        )
+
     private fun formatRsaFingerprintGrouped(sha256Hex: String): String =
         sha256Hex.uppercase().chunked(4).joinToString(" ")
 

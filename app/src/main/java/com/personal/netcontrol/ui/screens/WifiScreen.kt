@@ -59,6 +59,32 @@ fun WifiScreen(
     val nc = LocalNcColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val modelType = state.activeRouter?.modelType
+    if (modelType != null && !modelType.supportsWifi) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            ScreenTopBar(title = "إعدادات الواي فاي", onBack = onBack)
+            GlassCard(cornerRadius = 20.dp, contentPadding = 18.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    IconBadge(Icons.Rounded.WifiOff, NcColors.WarningAmber, size = 44.dp)
+                    Column {
+                        Text("لا يدعم الواي فاي", color = nc.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(
+                            "الموديل ${modelType.label} يعمل كطرفية سلكية فقط (Ethernet) ولا يحتوي على راديو Wi-Fi.",
+                            color = nc.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
     var bandIndex by remember { mutableIntStateOf(0) }
     val activeBand = if (bandIndex == 0) state.wifi24 else state.wifi5
     val is5GHz = bandIndex == 1
