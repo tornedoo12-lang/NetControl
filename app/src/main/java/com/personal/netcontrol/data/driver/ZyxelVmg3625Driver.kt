@@ -62,8 +62,34 @@ class ZyxelVmg3625Driver(
             isExperimental = profile.modelType.isExperimental
         )
 
+    companion object {
+        internal fun formatRsaFingerprintGrouped(sha256Hex: String): String =
+            sha256Hex.uppercase().chunked(4).joinToString(" ")
+
+        internal fun formatScanAgeLabel(rawScanTime: String, nowMs: Long = System.currentTimeMillis()): String {
+            val cleaned = rawScanTime.trim()
+            if (cleaned.isBlank()) return ""
+            val patterns = listOf("yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss")
+            for (p in patterns) {
+                val parsedMs = runCatching {
+                    java.text.SimpleDateFormat(p, java.util.Locale.US).parse(cleaned)?.time
+                }.getOrNull()
+                if (parsedMs != null && parsedMs <= nowMs) {
+                    val diffSec = ((nowMs - parsedMs) / 1000L).coerceAtLeast(0L)
+                    return when {
+                        diffSec < 60L -> "منذ ${diffSec} ثانية"
+                        diffSec < 3600L -> "منذ ${diffSec / 60L} دقيقة"
+                        diffSec < 86400L -> "منذ ${diffSec / 3600L} ساعة"
+                        else -> "منذ ${diffSec / 86400L} يوم"
+                    }
+                }
+            }
+            return cleaned
+        }
+    }
+
     private fun formatRsaFingerprintGrouped(sha256Hex: String): String =
-        sha256Hex.uppercase().chunked(4).joinToString(" ")
+        Companion.formatRsaFingerprintGrouped(sha256Hex)
 
     private val effectiveHost: String = profile.activeHost()
     private val sessionStorageKey: String = "${profile.id}|$effectiveHost"

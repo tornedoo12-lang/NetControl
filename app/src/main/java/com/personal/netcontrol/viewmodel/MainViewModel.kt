@@ -383,7 +383,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 driver = newDriver
                 _uiState.update { it.copy(connectionStage = "جاري تسجيل الدخول...") }
 
-                when (val res = newDriver.connectAndLogin()) {
+                val loginRes = kotlinx.coroutines.withTimeoutOrNull(60_000L) {
+                    newDriver.connectAndLogin()
+                } ?: DriverResult.Error(
+                    "الراوتر مش بيرد — انتهت مهلة الاتصال (60 ثانية). تحقق من تشغيل الراوتر أو جرّب التحويل إلى HTTP محلياً إن كان HTTPS معلّقاً."
+                )
+
+                when (val res = loginRes) {
                     is DriverResult.Success -> {
                         pendingRsaPinProfile = null
                         pendingRsaPinOnSuccess = null
