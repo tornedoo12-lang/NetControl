@@ -106,8 +106,8 @@ class GenericGponDriver(
         )
     }
 
-    override suspend fun getConnectedDevices(): DriverResult<List<ConnectedDevice>> = DriverResult.Success(emptyList())
-    override suspend fun getBlockedMacs(): DriverResult<List<String>> = DriverResult.Success(emptyList())
+    override suspend fun getConnectedDevices(): DriverResult<List<ConnectedDevice>> = DriverResult.Error(smartWebNotice())
+    override suspend fun getBlockedMacs(): DriverResult<List<String>> = DriverResult.Error(smartWebNotice())
     override suspend fun blockMac(mac: String): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
     override suspend fun unblockMac(mac: String): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
 
@@ -123,7 +123,7 @@ class GenericGponDriver(
         )
 
     override suspend fun updateWifiConfig(config: WifiBandConfig): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
-    override suspend fun getGuestWifiConfigs(): DriverResult<List<GuestWifiConfig>> = DriverResult.Success(emptyList())
+    override suspend fun getGuestWifiConfigs(): DriverResult<List<GuestWifiConfig>> = DriverResult.Error(smartWebNotice())
     override suspend fun updateGuestWifiConfig(config: GuestWifiConfig): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
 
     override suspend fun getDslLineInfo(): DriverResult<DslLineInfo> = DriverResult.Success(
@@ -143,20 +143,20 @@ class GenericGponDriver(
     override suspend fun updatePppoeConfig(config: PppoeConfig): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
     override suspend fun getDdnsConfig(): DriverResult<DdnsConfig> = DriverResult.Success(DdnsConfig())
     override suspend fun updateDdnsConfig(config: DdnsConfig): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
-    override suspend fun getPortForwardRules(): DriverResult<List<PortForwardRule>> = DriverResult.Success(emptyList())
+    override suspend fun getPortForwardRules(): DriverResult<List<PortForwardRule>> = DriverResult.Error(smartWebNotice())
     override suspend fun addPortForwardRule(rule: PortForwardRule): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
     override suspend fun deletePortForwardRule(index: Int): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
     override suspend fun getLanDhcpConfig(): DriverResult<LanDhcpConfig> = DriverResult.Success(LanDhcpConfig(routerIp = activeHost))
     override suspend fun updateLanDhcpConfig(config: LanDhcpConfig): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
-    override suspend fun getStaticDhcpLeases(): DriverResult<List<StaticDhcpLease>> = DriverResult.Success(emptyList())
+    override suspend fun getStaticDhcpLeases(): DriverResult<List<StaticDhcpLease>> = DriverResult.Error(smartWebNotice())
     override suspend fun addStaticDhcpLease(lease: StaticDhcpLease): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
     override suspend fun deleteStaticDhcpLease(index: Int): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
     override suspend fun getFirewallConfig(): DriverResult<FirewallConfig> = DriverResult.Success(FirewallConfig())
     override suspend fun updateFirewallConfig(config: FirewallConfig): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
-    override suspend fun getParentalRules(): DriverResult<List<ParentalRule>> = DriverResult.Success(emptyList())
+    override suspend fun getParentalRules(): DriverResult<List<ParentalRule>> = DriverResult.Error(smartWebNotice())
     override suspend fun addParentalRule(rule: ParentalRule): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
     override suspend fun deleteParentalRule(index: Int): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
-    override suspend fun getLocalDnsEntries(): DriverResult<List<LocalDnsEntry>> = DriverResult.Success(emptyList())
+    override suspend fun getLocalDnsEntries(): DriverResult<List<LocalDnsEntry>> = DriverResult.Error(smartWebNotice())
     override suspend fun addLocalDnsEntry(entry: LocalDnsEntry): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
     override suspend fun deleteLocalDnsEntry(index: Int): DriverResult<Unit> = DriverResult.Error(smartWebNotice())
     override suspend fun getSystemTimeConfig(): DriverResult<SystemTimeConfig> = DriverResult.Success(SystemTimeConfig())

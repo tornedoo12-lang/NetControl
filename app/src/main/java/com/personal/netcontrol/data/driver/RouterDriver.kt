@@ -31,7 +31,7 @@ interface RouterDriver {
     suspend fun getPppoeConfig(): DriverResult<PppoeConfig>
     suspend fun updatePppoeConfig(config: PppoeConfig): DriverResult<Unit>
     suspend fun getWanTrafficCounters(): DriverResult<TrafficUsageLogic.TrafficCounters?> =
-        DriverResult.Success(null)
+        DriverResult.Error("عدادات استهلاك خط الراوتر (WAN) غير مدعومة لهذا الراوتر")
 
     // Extended full router features
     suspend fun getDdnsConfig(): DriverResult<DdnsConfig>

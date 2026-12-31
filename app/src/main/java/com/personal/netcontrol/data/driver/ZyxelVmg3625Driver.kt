@@ -3110,9 +3110,10 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun getWanTrafficCounters(): DriverResult<TrafficUsageLogic.TrafficCounters?> {
-        val ts = fetchOid("Traffic_Status") ?: return DriverResult.Success(null)
+        val ts = fetchOid("Traffic_Status") ?: return DriverResult.Error("تعذر قراءة عدادات استهلاك خط الراوتر (Traffic_Status غير متاح)")
         val preferredName = cachedWanObj?.optString("Name")?.takeIf { it.isNotBlank() }
-        val base = TrafficUsageLogic.parseTrafficCounters(ts, preferredName) ?: return DriverResult.Success(null)
+        val base = TrafficUsageLogic.parseTrafficCounters(ts, preferredName)
+            ?: return DriverResult.Error("تعذر تحليل عدادات استهلاك خط الراوتر (WAN)")
         val uptimeSec = fetchOid("status")?.let { statusData ->
             val rootObj = extractArray(statusData).optJSONObject(0) ?: statusData
             val devInfo = rootObj.optJSONObject("DeviceInfo") ?: rootObj
@@ -3653,7 +3654,8 @@ class ZyxelVmg3625Driver(
             }
         }
 
-        val data = fetchOid("sys_log") ?: fetchOid("logset") ?: return DriverResult.Success(emptyList())
+        val data = fetchOid("sys_log") ?: fetchOid("logset")
+            ?: return DriverResult.Error("تعذر قراءة سجل الراوتر (sys_log / logset غير متاح)")
         val out = RouterLogParser.parseLogs(data).map { redactSecrets(it).take(240) }
         return DriverResult.Success(out)
     }

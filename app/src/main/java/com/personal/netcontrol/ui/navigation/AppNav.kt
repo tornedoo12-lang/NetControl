@@ -241,8 +241,7 @@ fun NetControlApp(viewModel: MainViewModel) {
                     onRunPing = { viewModel.runPing(it) },
                     onRunDnsBenchmark = { viewModel.runDnsBenchmark() },
                     onRefreshSignal = { viewModel.refreshWifiSignal() },
-                    onScanLan = { viewModel.runLanScan() },
-                    onOpenDataUsage = {}
+                    onScanLan = { viewModel.runLanScan() }
                 )
             }
 
@@ -263,7 +262,6 @@ fun NetControlApp(viewModel: MainViewModel) {
                     onRunDnsBenchmark = { viewModel.runDnsBenchmark() },
                     onRefreshSignal = { viewModel.refreshWifiSignal() },
                     onScanLan = { viewModel.runLanScan() },
-                    onOpenDataUsage = {},
                     onBack = { navController.popBackStack() }
                 )
             }

@@ -43,7 +43,6 @@ fun ToolsScreen(
     onRunDnsBenchmark: () -> Unit,
     onRefreshSignal: () -> Unit,
     onScanLan: () -> Unit,
-    onOpenDataUsage: () -> Unit,
     onBack: (() -> Unit)? = null
 ) {
     val nc = LocalNcColors.current

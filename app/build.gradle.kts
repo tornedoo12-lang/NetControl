@@ -12,8 +12,8 @@ android {
         applicationId = "com.personal.netcontrol"
         minSdk = 24
         targetSdk = 35
-        versionCode = 100
-        versionName = "2.98.0"
+        versionCode = 101
+        versionName = "2.99.0"
 
         vectorDrawables {
             useSupportLibrary = true
