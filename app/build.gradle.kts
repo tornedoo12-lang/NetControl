@@ -12,8 +12,8 @@ android {
         applicationId = "com.personal.netcontrol"
         minSdk = 24
         targetSdk = 35
-        versionCode = 91
-        versionName = "2.89.0"
+        versionCode = 92
+        versionName = "2.90.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -132,4 +132,5 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

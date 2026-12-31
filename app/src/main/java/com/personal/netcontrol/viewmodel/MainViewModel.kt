@@ -758,11 +758,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleDeviceAlert(mac: String) {
-        val next = store.toggleAlertMac(mac)
+        val macLower = mac.trim().lowercase()
+        val routerId = _uiState.value.activeRouter?.id.orEmpty()
+        val nextAlerts = store.toggleAlertMac(macLower).toMutableSet()
+        var enabled = macLower in nextAlerts
+        if (routerId.isNotBlank() && macLower.isNotBlank()) {
+            val device = _uiState.value.devices.firstOrNull { it.macAddress.equals(macLower, ignoreCase = true) }
+                ?: _uiState.value.deviceHistory.firstOrNull { it.macAddress.equals(macLower, ignoreCase = true) }
+            val key = device?.let { buildTrustedDeviceKey(it) } ?: macLower
+            val records = store.loadTrustedDevices(routerId).toMutableList()
+            val idx = records.indexOfFirst { it.key == key || macLower in it.macs }
+            if (idx >= 0) {
+                val prev = records[idx]
+                enabled = !prev.alert
+                records[idx] = prev.copy(
+                    macs = (listOf(macLower) + prev.macs).distinct().take(3),
+                    alert = enabled
+                )
+            } else {
+                enabled = macLower in nextAlerts
+                records.add(
+                    SecureStore.TrustedDeviceRecord(
+                        key = key,
+                        label = device?.hostName?.ifBlank { macLower } ?: macLower,
+                        macs = listOf(macLower),
+                        alert = enabled
+                    )
+                )
+            }
+            store.saveTrustedDevices(routerId, records)
+            val updatedRec = records.first { it.key == key || macLower in it.macs }
+            if (enabled) {
+                nextAlerts.addAll(updatedRec.macs.map { it.lowercase() })
+            } else {
+                nextAlerts.removeAll(updatedRec.macs.map { it.lowercase() }.toSet())
+            }
+            records.filter { it.alert }.forEach { rec -> nextAlerts.addAll(rec.macs.map { it.lowercase() }) }
+        }
         _uiState.update {
             it.copy(
-                alertMacs = next,
-                feedbackMessage = if (mac.lowercase() in next) "تم تفعيل تنبيه هذا الجهاز" else "تم إيقاف تنبيه هذا الجهاز"
+                alertMacs = nextAlerts,
+                feedbackMessage = if (enabled) "تم تفعيل تنبيه هذا الجهاز" else "تم إيقاف تنبيه هذا الجهاز"
             )
         }
     }
