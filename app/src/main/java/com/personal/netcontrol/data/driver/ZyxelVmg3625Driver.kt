@@ -185,6 +185,8 @@ class ZyxelVmg3625Driver(
         return envelope
     }
 
+    private val UNSAFE_DISCOVERY_REGEX = Regex("\\b(wps|pbc|pin|pair)\\b", RegexOption.IGNORE_CASE)
+
     private fun redactSecrets(text: String): String {
         val withoutUrlKeys = text.replace(
             Regex("(sessionkey|csrftoken|csrf|token|auth|pass|pwd)=[^&\\s\"']+", RegexOption.IGNORE_CASE),
@@ -273,6 +275,10 @@ class ZyxelVmg3625Driver(
         verboseLog: Boolean = true,
         readTimeoutSec: Long? = null
     ): DriverResult<JSONObject> = withContext(Dispatchers.IO) {
+        if (UNSAFE_DISCOVERY_REGEX.containsMatchIn(path)) {
+            log("Blocked unsafe path in rawRequest: [$path]")
+            return@withContext DriverResult.Error("تم حجب مسار غير آمن قبل إرساله للراوتر.")
+        }
         requestMutex.withLock {
             val upperMethod = method.uppercase()
             val maxAttempts = if (upperMethod == "GET") 2 else 1
@@ -1629,6 +1635,7 @@ class ZyxelVmg3625Driver(
                 if (chScanUnauthorized) return@withLock null
                 val scanClient = client.newBuilder()
                     .readTimeout(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+                    .callTimeout(timeoutSec + 10L, java.util.concurrent.TimeUnit.SECONDS)
                     .build()
                 runCatching {
                     val req = Request.Builder()
@@ -1959,8 +1966,7 @@ class ZyxelVmg3625Driver(
         ownSsid: String,
         ownBssid: String
     ): ChannelScanReport? = withContext(Dispatchers.IO) {
-        val cgiLower = cgi.lowercase()
-        if (cgiLower.contains("wps") || cgiLower.contains("pbc") || cgiLower.contains("pin") || cgiLower.contains("pair")) {
+        if (UNSAFE_DISCOVERY_REGEX.containsMatchIn(cgi)) {
             log("RouterScan: blocked unsafe discovery path [$cgi]")
             return@withContext null
         }
