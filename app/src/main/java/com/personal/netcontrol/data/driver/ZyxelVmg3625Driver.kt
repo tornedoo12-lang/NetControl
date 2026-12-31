@@ -68,12 +68,21 @@ class ZyxelVmg3625Driver(
 
         /**
          * Returns candidate bandwidth choices ONLY when the router JSON actually exposes a `bandwidth` key.
-         * Never invents support when the field is absent.
+         * On 5GHz, 80MHz is only offered when `X_ZYXEL_AC80_Channels` is non-empty (or already active on the router).
          */
         internal fun resolveSupportedBandwidths(wlanObj: JSONObject, want5G: Boolean): List<String> {
             if (!wlanObj.has("bandwidth")) return emptyList()
             val current = wlanObj.optString("bandwidth", "").trim()
-            val base = if (want5G) listOf("20MHz", "40MHz", "80MHz") else listOf("20MHz", "40MHz")
+            val hasAc80 = wlanObj.optString("X_ZYXEL_AC80_Channels", "").trim().isNotEmpty()
+            val base = if (want5G) {
+                if (hasAc80 || current.equals("80MHz", ignoreCase = true)) {
+                    listOf("20MHz", "40MHz", "80MHz")
+                } else {
+                    listOf("20MHz", "40MHz")
+                }
+            } else {
+                listOf("20MHz", "40MHz")
+            }
             return buildList {
                 if (current.isNotBlank()) add(current)
                 base.forEach { if (it !in this) add(it) }
@@ -99,6 +108,118 @@ class ZyxelVmg3625Driver(
                 if (current.isNotBlank()) add(current)
                 candidates.forEach { if (it !in this) add(it) }
             }
+        }
+
+        /**
+         * Builds the minimal changed-only payload for `PUT /cgi-bin/Wireless?oid=wlan`,
+         * including `bandwidth` and `SecurityMode` whenever they actually changed.
+         */
+        internal fun buildWifiChangedOnlyPayload(
+            targetIndex: Int,
+            config: WifiBandConfig,
+            matched: JSONObject?,
+            zyxelMode: String,
+            existingMode: String,
+            isAutoChannel: Boolean,
+            explicitChannel: Int?,
+            passChanged: Boolean,
+            bandwidthChanged: Boolean,
+            securityModeChanged: Boolean
+        ): JSONObject {
+            val oldSsid = matched?.optString("SSID", "").orEmpty()
+            val oldEnabled = matched?.optBoolean("wlEnable", true) ?: true
+            val oldHide = matched?.optBoolean("wlHide", false) ?: false
+            val oldMax = matched?.optInt("MaxAssociatedDevices", 32) ?: 32
+            val oldWps = matched?.optBoolean("WPSEnable", false) ?: false
+            val oldAuto = matched?.optBoolean("AutoChannelEnable", false) ?: false
+            val oldChannel = matched?.optInt("channel", -1) ?: -1
+
+            return JSONObject().apply {
+                put("Index", targetIndex)
+                if (config.ssid.isNotBlank() && config.ssid != oldSsid) put("SSID", config.ssid)
+                if (passChanged) {
+                    if (matched?.has("PskDisplay") == true || matched == null) put("PskDisplay", config.password)
+                    if (matched?.has("psk_value") == true) put("psk_value", config.password)
+                }
+                if (config.enabled != oldEnabled) put("wlEnable", config.enabled)
+                if (config.isHidden != oldHide) put("wlHide", config.isHidden)
+                if (config.maxClients != oldMax) put("MaxAssociatedDevices", config.maxClients.coerceIn(1, 32))
+                if (config.wpsEnabled != oldWps) put("WPSEnable", config.wpsEnabled)
+                if (zyxelMode != existingMode) put("X_ZYXEL_Wireless_Mode", zyxelMode)
+                if (bandwidthChanged) put("bandwidth", config.bandwidth.trim())
+                if (securityModeChanged) put("SecurityMode", config.securityMode.trim())
+                if (isAutoChannel != oldAuto) put("AutoChannelEnable", isAutoChannel)
+                if (!isAutoChannel && explicitChannel != null && explicitChannel > 0 && explicitChannel != oldChannel) {
+                    put("channel", explicitChannel)
+                }
+            }
+        }
+
+        /**
+         * Logs non-sensitive keys and values of a Wi-Fi payload, redacting credentials and SSID.
+         */
+        internal fun formatNonSensitivePayloadLog(payload: JSONObject): String {
+            val redacted = setOf("PskDisplay", "psk_value", "PreSharedKey", "AutoGenPSKValue", "SSID")
+            return payload.keys().asSequence().map { k ->
+                if (k in redacted) "$k=<redacted>" else "$k=${payload.opt(k)}"
+            }.joinToString(", ")
+        }
+
+        /**
+         * Verifies post-save `wlan` JSON against requested `WifiBandConfig`.
+         * Missing `bandwidth` or `SecurityMode` keys when requested are explicit verification failures.
+         */
+        internal fun verifyWifiFields(config: WifiBandConfig, after: JSONObject): List<String> {
+            val diffs = mutableListOf<String>()
+            if (config.ssid.isNotBlank() && after.optString("SSID", "") != config.ssid) {
+                diffs.add("اسم الشبكة (SSID)")
+            }
+            val afterPass = listOf("PskDisplay", "psk_value", "PreSharedKey", "AutoGenPSKValue")
+                .firstNotNullOfOrNull { after.optString(it, "").trim().takeIf { v -> v.isNotBlank() } }.orEmpty()
+            if (config.password.isNotBlank() && afterPass.isNotBlank() && afterPass != config.password) {
+                diffs.add("كلمة مرور الواي فاي")
+            }
+            if (after.has("wlEnable") && after.optBoolean("wlEnable", config.enabled) != config.enabled) {
+                diffs.add("تشغيل الراديو")
+            }
+            if (after.has("wlHide") && after.optBoolean("wlHide", config.isHidden) != config.isHidden) {
+                diffs.add("إخفاء الشبكة")
+            }
+            if (after.has("WPSEnable") && after.optBoolean("WPSEnable", config.wpsEnabled) != config.wpsEnabled) {
+                diffs.add("WPS")
+            }
+            if (after.has("MaxAssociatedDevices") && after.optInt("MaxAssociatedDevices", config.maxClients) != config.maxClients) {
+                diffs.add("أقصى عدد أجهزة")
+            }
+            val reqClean = config.channel.trim()
+            val reqAuto = reqClean.isBlank() || reqClean.startsWith("Auto", ignoreCase = true)
+            val reqNum = if (reqAuto) null else Regex("\\d+").find(reqClean)?.value
+            val gotAuto = after.optBoolean("AutoChannelEnable", false)
+            val gotNum = Regex("\\d+").find(after.optString("channel", ""))?.value
+            val channelOk = if (reqAuto) gotAuto else (reqNum == null || gotNum == reqNum)
+            if (!channelOk) diffs.add("القناة")
+
+            if (config.bandwidth.isNotBlank()) {
+                if (!after.has("bandwidth")) {
+                    diffs.add("عرض القناة (حقل bandwidth غائب من رد ما بعد الحفظ)")
+                } else {
+                    val gotBw = after.optString("bandwidth", "").trim()
+                    if (!gotBw.equals(config.bandwidth.trim(), ignoreCase = true)) {
+                        diffs.add("عرض القناة (${config.bandwidth} ≠ $gotBw)")
+                    }
+                }
+            }
+            if (config.securityMode.isNotBlank()) {
+                if (!after.has("SecurityMode")) {
+                    diffs.add("وضع التشفير (حقل SecurityMode غائب من رد ما بعد الحفظ)")
+                } else {
+                    val gotSec = after.optString("SecurityMode", "").trim()
+                    if (!gotSec.equals(config.securityMode.trim(), ignoreCase = true)) {
+                        diffs.add("وضع التشفير (${config.securityMode} ≠ $gotSec)")
+                    }
+                }
+            }
+            return diffs
         }
 
         internal fun formatScanAgeLabel(rawScanTime: String, nowMs: Long = System.currentTimeMillis()): String {
@@ -1322,46 +1443,7 @@ class ZyxelVmg3625Driver(
         } ?: objs.getOrNull(if (want5G) 4 else 0)
             ?: return "لم يتم العثور على إعدادات ${config.band} في الراوتر بعد الحفظ."
 
-        val diffs = mutableListOf<String>()
-        if (config.ssid.isNotBlank() && after.optString("SSID", "") != config.ssid) {
-            diffs.add("اسم الشبكة (SSID)")
-        }
-        val afterPass = readString(after, "PskDisplay", "psk_value", "PreSharedKey", "AutoGenPSKValue")
-        if (config.password.isNotBlank() && afterPass.isNotBlank() && afterPass != config.password) {
-            diffs.add("كلمة مرور الواي فاي")
-        }
-        if (after.has("wlEnable") && after.optBoolean("wlEnable", config.enabled) != config.enabled) {
-            diffs.add("تشغيل الراديو")
-        }
-        if (after.has("wlHide") && after.optBoolean("wlHide", config.isHidden) != config.isHidden) {
-            diffs.add("إخفاء الشبكة")
-        }
-        if (after.has("WPSEnable") && after.optBoolean("WPSEnable", config.wpsEnabled) != config.wpsEnabled) {
-            diffs.add("WPS")
-        }
-        if (after.has("MaxAssociatedDevices") && after.optInt("MaxAssociatedDevices", config.maxClients) != config.maxClients) {
-            diffs.add("أقصى عدد أجهزة")
-        }
-        val reqClean = config.channel.trim()
-        val reqAuto = reqClean.isBlank() || reqClean.startsWith("Auto", ignoreCase = true)
-        val reqNum = if (reqAuto) null else Regex("\\d+").find(reqClean)?.value
-        val gotAuto = after.optBoolean("AutoChannelEnable", false)
-        val gotNum = Regex("\\d+").find(after.optString("channel", ""))?.value
-        val channelOk = if (reqAuto) gotAuto else (reqNum == null || gotNum == reqNum)
-        if (!channelOk) diffs.add("القناة")
-        if (config.bandwidth.isNotBlank() && after.has("bandwidth")) {
-            val gotBw = after.optString("bandwidth", "").trim()
-            if (!gotBw.equals(config.bandwidth.trim(), ignoreCase = true)) {
-                diffs.add("عرض القناة (${config.bandwidth} ≠ $gotBw)")
-            }
-        }
-        if (config.securityMode.isNotBlank() && after.has("SecurityMode")) {
-            val gotSec = after.optString("SecurityMode", "").trim()
-            if (!gotSec.equals(config.securityMode.trim(), ignoreCase = true)) {
-                diffs.add("وضع التشفير (${config.securityMode} ≠ $gotSec)")
-            }
-        }
-
+        val diffs = verifyWifiFields(config, after)
         if (diffs.isEmpty()) return null
         return "الراوتر رجّع قيم مختلفة عن المطلوب: ${diffs.joinToString("، ")}. افتح صفحة الراوتر أو أرسل سجل التشخيص."
     }
@@ -1408,6 +1490,10 @@ class ZyxelVmg3625Driver(
         val securityModeChanged = config.securityMode.isNotBlank() &&
             matched?.has("SecurityMode") == true &&
             !config.securityMode.trim().equals(oldSecurityMode, ignoreCase = true)
+
+        if (bandwidthChanged && securityModeChanged) {
+            return DriverResult.Error("لا يمكن تغيير عرض القناة (Bandwidth) ووضع التشفير (SecurityMode/WPA3) معًا في حفظ واحد. غيّر قيمة واحدة فقط ثم احفظ وتحقق منها أولًا.")
+        }
 
         val isChannelOnly = matched != null &&
             config.ssid == oldSsid &&
@@ -1530,24 +1616,22 @@ class ZyxelVmg3625Driver(
                 return verifyOrError()
             }
         }
-        val changedOnly = JSONObject().apply {
-            put("Index", targetIndex)
-            if (config.ssid.isNotBlank() && config.ssid != oldSsid) put("SSID", config.ssid)
-            if (passChanged) {
-                if (matched?.has("PskDisplay") == true || matched == null) put("PskDisplay", config.password)
-                if (matched?.has("psk_value") == true) put("psk_value", config.password)
-            }
-            if (config.enabled != oldEnabled) put("wlEnable", config.enabled)
-            if (config.isHidden != oldHide) put("wlHide", config.isHidden)
-            if (config.maxClients != oldMax) put("MaxAssociatedDevices", config.maxClients.coerceIn(1, 32))
-            if (config.wpsEnabled != oldWps) put("WPSEnable", config.wpsEnabled)
-            if (zyxelMode != existingMode) put("X_ZYXEL_Wireless_Mode", zyxelMode)
-            if (isAutoChannel != oldAuto) put("AutoChannelEnable", isAutoChannel)
-            if (!isAutoChannel && explicitChannel != null && explicitChannel > 0 && explicitChannel != oldChannel) {
-                put("channel", explicitChannel)
-            }
+        val changedOnly = buildWifiChangedOnlyPayload(
+            targetIndex = targetIndex,
+            config = config,
+            matched = matched,
+            zyxelMode = zyxelMode,
+            existingMode = existingMode,
+            isAutoChannel = isAutoChannel,
+            explicitChannel = explicitChannel,
+            passChanged = passChanged,
+            bandwidthChanged = bandwidthChanged,
+            securityModeChanged = securityModeChanged
+        )
+        if (changedOnly.length() <= 1) {
+            return DriverResult.Error("لم يتغيّر أي حقل فعلي لإرساله إلى الراوتر — تم إلغاء الطلب لتجنب إرسال PUT فارغ (Index فقط).")
         }
-        log("WiFi S0b changed-keys: keys=${changedOnly.keys().asSequence().toList().joinToString(",")}")
+        log("WiFi S0b changed-keys: ${formatNonSensitivePayloadLog(changedOnly)}")
         val s0b = rawRequest("PUT", "/cgi-bin/Wireless?oid=wlan", changedOnly)
         if (s0b is DriverResult.Success) {
             applyWirelessWlCheck()
@@ -3271,7 +3355,8 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun getDdnsConfig(): DriverResult<DdnsConfig> {
-        val data = fetchOid("ddns") ?: fetchOid("dyndns") ?: return DriverResult.Success(DdnsConfig())
+        val data = fetchOid("ddns") ?: fetchOid("dyndns")
+            ?: return DriverResult.Error("تعذر قراءة إعدادات DDNS (ddns / dyndns غير متاح)")
         val first = extractArray(data).optJSONObject(0) ?: JSONObject()
         val enabled = first.optBoolean("Enable", first.optBoolean("enable", false))
         val provider = readString(first, "ServiceProvider", "DynamicDNSProvider", "Provider", "Type").ifBlank { "No-IP" }
@@ -3577,7 +3662,8 @@ class ZyxelVmg3625Driver(
     }
 
     override suspend fun getSystemTimeConfig(): DriverResult<SystemTimeConfig> {
-        val data = fetchOid("time") ?: return DriverResult.Success(SystemTimeConfig())
+        val data = fetchOid("time")
+            ?: return DriverResult.Error("تعذر قراءة إعدادات الوقت والتاريخ (time غير متاح)")
         val o = extractArray(data).optJSONObject(0) ?: JSONObject()
         return DriverResult.Success(
             SystemTimeConfig(

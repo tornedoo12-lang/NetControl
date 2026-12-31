@@ -608,9 +608,9 @@ object DnsCatalog {
 data class PppoeConfig(
     val username: String = "",
     val password: String = "",
-    val serviceName: String = "WE",
-    val vlanId: String = "10",
-    val status: String = "متصل",
+    val serviceName: String = "",
+    val vlanId: String = "",
+    val status: String = "",
     val externalIp: String = ""
 )
 
@@ -716,11 +716,11 @@ data class LanDhcpConfig(
 )
 
 data class FirewallConfig(
-    val enabled: Boolean = true,
-    val level: String = "Medium", // Low, Medium, High, Off
-    val dosProtection: Boolean = true,
-    val denyPingWan: Boolean = true,
-    val ipv6Firewall: Boolean = true,
+    val enabled: Boolean = false,
+    val level: String = "", // Low, Medium, High, Off
+    val dosProtection: Boolean = false,
+    val denyPingWan: Boolean = false,
+    val ipv6Firewall: Boolean = false,
     val qosEnabled: Boolean = false
 )
 

@@ -464,10 +464,22 @@ fun WifiScreen(
                                     )
                                 }
                             }
+                        }
+                        val bwChangedUi = activeBand.supportedBandwidths.isNotEmpty() &&
+                            !selectedBandwidth.trim().equals(activeBand.bandwidth.trim(), ignoreCase = true)
+                        val secChangedUi = activeBand.supportedSecurityModes.isNotEmpty() &&
+                            !selectedSecurityMode.trim().equals(activeBand.securityMode.trim(), ignoreCase = true)
+                        val combinedExperimentalError = bwChangedUi && secChangedUi
+                        if (activeBand.supportedBandwidths.isNotEmpty() || activeBand.supportedSecurityModes.isNotEmpty()) {
                             Text(
-                                text = "تحذير: غيّر قيمة واحدة فقط في كل حفظ (يفضّل البقاء على 2.4GHz أثناء تجربة 5GHz). سيتم التحقق بإعادة قراءة الإعداد من الراوتر بعد الحفظ.",
-                                color = NcColors.WarningAmber.copy(alpha = 0.9f),
-                                fontSize = 10.sp
+                                text = if (combinedExperimentalError) {
+                                    "⚠ ممنوع تغيير عرض القناة ووضع التشفير معًا في حفظ واحد — أعد أحدهما لقيمته الحالية أولًا."
+                                } else {
+                                    "تحذير: غيّر قيمة واحدة فقط في كل حفظ (يفضّل البقاء على 2.4GHz أثناء تجربة 5GHz). سيتم التحقق بإعادة قراءة الإعداد من الراوتر بعد الحفظ."
+                                },
+                                color = if (combinedExperimentalError) NcColors.DangerRose else NcColors.WarningAmber.copy(alpha = 0.9f),
+                                fontSize = 10.sp,
+                                fontWeight = if (combinedExperimentalError) FontWeight.Bold else FontWeight.Normal
                             )
                         }
                         SwitchRow("إخفاء الشبكة", "لن تظهر عند البحث عن الشبكات", isHidden) { isHidden = it }
@@ -476,27 +488,68 @@ fun WifiScreen(
                             SwitchRow("تفعيل شبكة 5 جيجاهرتز", "سرعة أعلى ومدى أقصر", bandEnabled) { bandEnabled = it }
                         }
 
+                        var pendingConfirmSave by remember { mutableStateOf<WifiBandConfig?>(null) }
+                        if (pendingConfirmSave != null) {
+                            val target = pendingConfirmSave!!
+                            val changeSummary = if (bwChangedUi) {
+                                "عرض القناة: ${activeBand.bandwidth} → ${target.bandwidth}"
+                            } else {
+                                "وضع التشفير: ${activeBand.securityMode} → ${target.securityMode}"
+                            }
+                            AlertDialog(
+                                onDismissRequest = { pendingConfirmSave = null },
+                                containerColor = nc.cardElevatedColor,
+                                title = { Text("تأكيد تغيير تجريبي (${activeBand.band})", color = nc.textPrimary, fontWeight = FontWeight.Bold) },
+                                text = {
+                                    Text(
+                                        text = "أنت على وشك تطبيق تغيير تجريبي واحد:\n$changeSummary\n\nيُنصح بالبقاء متصلاً على شبكة 2.4GHz أثناء تجربة 5GHz. سيتم إرسال الحقل المتغير فقط والتحقق من القيمة الجديدة بإعادة قراءة الراوتر.",
+                                        color = nc.textSecondary,
+                                        fontSize = 13.sp
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        val toSave = pendingConfirmSave!!
+                                        pendingConfirmSave = null
+                                        onSave(toSave)
+                                        isEditing = false
+                                    }) {
+                                        Text("تأكيد وتطبيق", color = NcColors.WarningAmber, fontWeight = FontWeight.Bold)
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { pendingConfirmSave = null }) {
+                                        Text("إلغاء", color = nc.textSecondary)
+                                    }
+                                }
+                            )
+                        }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             GradientButton(
                                 text = "حفظ",
                                 icon = Icons.Rounded.Save,
                                 loading = state.isBusy,
+                                enabled = !combinedExperimentalError,
                                 onClick = {
                                     val count = (maxClients.toIntOrNull() ?: 32).coerceIn(1, 32)
-                                    onSave(
-                                        activeBand.copy(
-                                            ssid = ssid.trim(),
-                                            password = password,
-                                            maxClients = count,
-                                            isHidden = isHidden,
-                                            wpsEnabled = wps,
-                                            enabled = bandEnabled,
-                                            channel = selectedChannel,
-                                            bandwidth = selectedBandwidth,
-                                            securityMode = selectedSecurityMode
-                                        )
+                                    val updated = activeBand.copy(
+                                        ssid = ssid.trim(),
+                                        password = password,
+                                        maxClients = count,
+                                        isHidden = isHidden,
+                                        wpsEnabled = wps,
+                                        enabled = bandEnabled,
+                                        channel = selectedChannel,
+                                        bandwidth = selectedBandwidth,
+                                        securityMode = selectedSecurityMode
                                     )
-                                    isEditing = false
+                                    if (bwChangedUi || secChangedUi) {
+                                        pendingConfirmSave = updated
+                                    } else {
+                                        onSave(updated)
+                                        isEditing = false
+                                    }
                                 },
                                 modifier = Modifier.weight(1f)
                             )
