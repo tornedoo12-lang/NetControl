@@ -105,7 +105,8 @@ data class AppUiState(
     val isCheckingCgnat: Boolean = false,
     val lastCrashReport: String? = null,
     val newlyDetectedDevices: List<ConnectedDevice> = emptyList(),
-    val connectedModeIsRemote: Boolean? = null
+    val connectedModeIsRemote: Boolean? = null,
+    val usingHttpFallback: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -361,6 +362,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             it.copy(
                                 routers = updatedList,
                                 activeRouter = safeUpdated,
+                                usingHttpFallback = (newDriver as? ZyxelVmg3625Driver)?.usedHttpFallback == true,
                                 isConnecting = false,
                                 isConnected = true,
                                 overview = res.data,

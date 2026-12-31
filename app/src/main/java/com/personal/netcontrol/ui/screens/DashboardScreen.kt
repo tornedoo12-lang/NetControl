@@ -103,6 +103,14 @@ fun DashboardScreen(
                             color = if (isRemoteConnected) NcColors.CyanGlow else nc.textSecondary,
                             fontSize = 12.sp
                         )
+                        if (state.usingHttpFallback) {
+                            Text(
+                                text = "⚠ دخول HTTP محلي — HTTPS لا يستجيب (كلمة المرور مشفرة بـ RSA)",
+                                color = NcColors.WarningAmber,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
                 RoundIconButton(icon = Icons.Rounded.Refresh, onClick = onRefresh)

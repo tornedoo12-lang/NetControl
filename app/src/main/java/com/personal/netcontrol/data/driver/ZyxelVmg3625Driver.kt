@@ -190,12 +190,16 @@ class ZyxelVmg3625Driver(
             Regex("(sessionkey|csrftoken|csrf|token|auth|pass|pwd)=[^&\\s\"']+", RegexOption.IGNORE_CASE),
             "$1=***"
         )
-        return withoutUrlKeys.replace(
+        val withoutJsonSecrets = withoutUrlKeys.replace(
             Regex(
-                "\"(sessionkey|SessionKey|CSRFToken|csrf_token|Cookie|token|wifiPassword|PreSharedKey|X_ZYXEL_Passphrase|Password|Input_Passwd|KeyPassphrase|PSK|psk_value|PskDisplay|AutoGenPSKValue|RadiusSecret|pppPassword|pppUsername|wpaPskKey|WPAPSK|passphrase|secret|SerialNumber)\"\\s*:\\s*\"[^\"]*\"",
+                "\"(sessionkey|SessionKey|CSRFToken|csrf_token|Cookie|token|wifiPassword|PreSharedKey|X_ZYXEL_Passphrase|Password|Input_Passwd|KeyPassphrase|PSK|psk_value|PskDisplay|AutoGenPSKValue|RadiusSecret|pppPassword|pppUsername|wpaPskKey|WPAPSK|passphrase|secret|SerialNumber|bssid|BSSID)\"\\s*:\\s*\"[^\"]*\"",
                 RegexOption.IGNORE_CASE
             ),
             "\"$1\":\"***\""
+        )
+        return withoutJsonSecrets.replace(
+            Regex("\"(ssid|SSID)\"\\s*:\\s*\"([^\"]{0,2})[^\"]*\"", RegexOption.IGNORE_CASE),
+            "\"$1\":\"$2***\""
         )
     }
 
