@@ -203,6 +203,91 @@ fun LineInfoScreen(
                 }
             }
         }
+
+        val wanUsage = state.routerWanUsage
+        item {
+            GlassCard(cornerRadius = 22.dp, contentPadding = 18.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        IconBadge(
+                            Icons.Rounded.Router,
+                            if (state.isConnected) NcColors.CyanGlow else nc.textSecondary,
+                            size = 40.dp
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "استهلاك خط الراوتر (WAN)",
+                                color = nc.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp
+                            )
+                            Text(
+                                if (!state.isConnected) {
+                                    "غير متصل بالراوتر"
+                                } else {
+                                    "عدادات خط WAN${if (wanUsage?.ifaceName.orEmpty().isNotBlank()) " • ${wanUsage?.ifaceName}" else ""}"
+                                },
+                                color = nc.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    if (!state.isConnected) {
+                        Text(
+                            "اتصل بالراوتر لقراءة عدادات خط WAN الحالية.",
+                            color = nc.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    } else if (wanUsage != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("تنزيل (RX)", color = nc.textSecondary, fontSize = 11.sp)
+                                Text(formatWanBytes(wanUsage.rxBytes), color = NcColors.CyanGlow, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("رفع (TX)", color = nc.textSecondary, fontSize = 11.sp)
+                                Text(formatWanBytes(wanUsage.txBytes), color = NcColors.RoyalViolet, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            }
+                        }
+                        if (wanUsage.deltaRxBytes > 0L || wanUsage.deltaTxBytes > 0L) {
+                            Text(
+                                "منذ آخر قراءة: ↓ ${formatWanBytes(wanUsage.deltaRxBytes)} • ↑ ${formatWanBytes(wanUsage.deltaTxBytes)}",
+                                color = nc.textSecondary,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        when {
+                            wanUsage.rebootDetected -> Text(
+                                "↻ تم رصد إعادة تشغيل الراوتر (تصفير العدادات).",
+                                color = NcColors.WarningAmber,
+                                fontSize = 11.sp
+                            )
+                            wanUsage.wrapDetected -> Text(
+                                "↻ تم احتساب التفاف عداد 32-bit تلقائياً.",
+                                color = NcColors.SkyBlue,
+                                fontSize = 11.sp
+                            )
+                        }
+                    } else {
+                        Text(
+                            "عدادات خط WAN غير متاحة من هذا الراوتر حالياً.",
+                            color = nc.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatWanBytes(bytes: Long): String {
+    val b = bytes.coerceAtLeast(0L).toDouble()
+    return when {
+        b >= 1_073_741_824.0 -> "${"%.2f".format(b / 1_073_741_824.0)} GB"
+        b >= 1_048_576.0 -> "${"%.1f".format(b / 1_048_576.0)} MB"
+        b >= 1_024.0 -> "${"%.0f".format(b / 1_024.0)} KB"
+        else -> "${bytes.coerceAtLeast(0L)} B"
     }
 }
 

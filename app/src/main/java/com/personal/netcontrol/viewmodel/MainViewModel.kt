@@ -84,7 +84,6 @@ data class AppUiState(
     val systemTimeLoaded: Boolean = false,
     val mgmtServices: ManagementServiceStatus = ManagementServiceStatus(),
     val routerLogs: List<String> = emptyList(),
-    val phoneUsage: PhoneUsageStats = PhoneUsageStats(),
     val routerWanUsage: RouterWanUsageUi? = null,
     val quotaGb: Double = 140.0,
     val isBusy: Boolean = false,
@@ -195,9 +194,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             val sig = runCatching { NetworkTools.getWifiSignalInfo(getApplication()) }.getOrNull()
-            val usage = runCatching { NetworkTools.getPhoneMonthlyUsage(getApplication()) }
-                .getOrDefault(PhoneUsageStats())
-            _uiState.update { it.copy(wifiSignal = sig, phoneUsage = usage) }
+            _uiState.update { it.copy(wifiSignal = sig) }
         }
     }
 
@@ -1343,10 +1340,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshPhoneUsage() {
         viewModelScope.launch(Dispatchers.IO) {
-            val stats = runCatching { NetworkTools.getPhoneMonthlyUsage(getApplication()) }
-                .getOrDefault(PhoneUsageStats())
-            _uiState.update { it.copy(phoneUsage = stats) }
-
             val d = driver
             val routerId = _uiState.value.activeRouter?.id.orEmpty()
             if (d != null && routerId.isNotBlank() && _uiState.value.isConnected) {

@@ -684,6 +684,13 @@ fun WifiScreen(
                                 color = nc.textSecondary.copy(alpha = 0.85f),
                                 fontSize = 10.sp
                             )
+                            if (is5GHz) {
+                                Text(
+                                    text = "تنبيه أمان (80MHz / WPA3): يُنصح بالاتصال بشبكة 2.4GHz أثناء تجربة تعديلات 5GHz. جرّب 80MHz وحدها ثم WPA3 وحدها. إذا انقطع الاتصال أثناء التطبيق فلن يعمل الرجوع التلقائي عبر جلسة مقطوعة — أعد الاتصال وتحقق من الحالة الحالية قبل أي إرسال جديد.",
+                                    color = NcColors.WarningAmber,
+                                    fontSize = 10.sp
+                                )
+                            }
                         }
                     }
                 }

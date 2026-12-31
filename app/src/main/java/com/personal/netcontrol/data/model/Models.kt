@@ -21,7 +21,7 @@ enum class RouterModelType(
         defaultUser = "admin"
     ),
     ZYXEL_GPON_PMG(
-        label = "PMG5617GA / PMG5622GA / PMG5317 (GPON)",
+        label = "PMG5617GA / PMG5622GA / PMG5317 [2.4GHz فقط] (تجريبي)",
         brand = "Zyxel",
         isGpon = true,
         isFullZyxelApi = true,
@@ -30,7 +30,7 @@ enum class RouterModelType(
         defaultUser = "admin"
     ),
     ZYXEL_GPON_PX(
-        label = "PX5301 / PX3301 (GPON) • DX5401 (VDSL/SFP)",
+        label = "PX5301 / PX3301 (GPON) • DX5401 (VDSL2) (تجريبي)",
         brand = "Zyxel",
         isGpon = true,
         isFullZyxelApi = true,
@@ -41,7 +41,7 @@ enum class RouterModelType(
 
     // Huawei — GPON ONT & VDSL
     HUAWEI_GPON_HG_EG(
-        label = "HG8245H / HG8245W5 / EG8145V5 / HG8145V5",
+        label = "HG8245H [2.4GHz] / HG8245W5 / EG8145V5 (تجريبي)",
         brand = "Huawei",
         isGpon = true,
         isFullZyxelApi = false,
@@ -50,7 +50,7 @@ enum class RouterModelType(
         defaultUser = "root"
     ),
     HUAWEI_GPON_WIFI6(
-        label = "EG8245H5 / EG8145X6 / EG8041X6 (GPON Wi-Fi 6)",
+        label = "EG8145X6 / EG8041X6 (Wi-Fi 6) • EG8245H5 [2.4GHz] (تجريبي)",
         brand = "Huawei",
         isGpon = true,
         isFullZyxelApi = false,
@@ -59,7 +59,7 @@ enum class RouterModelType(
         defaultUser = "root"
     ),
     HUAWEI_DG8045(
-        label = "EchoLife DG8045 (VDSL • 2.4GHz فقط)",
+        label = "EchoLife DG8045 (VDSL • 2.4GHz فقط) (تجريبي)",
         brand = "Huawei",
         isGpon = false,
         isFullZyxelApi = false,
@@ -69,19 +69,19 @@ enum class RouterModelType(
         supports5GHz = false
     ),
     HUAWEI_HG630_DG8045(
-        label = "DN8245V-56 / HG630V2 / HG633 (VDSL)",
+        label = "DN8245V-56 / HG630V2 [user] / HG633 (VDSL) (تجريبي)",
         brand = "Huawei",
         isGpon = false,
         isFullZyxelApi = false,
         defaultHost = "192.168.1.1",
         defaultHttps = true,
-        defaultUser = "admin",
+        defaultUser = "user",
         supports5GHz = true
     ),
 
     // ZTE — GPON ONT & VDSL
     ZTE_GPON_F6XX(
-        label = "ZXHN F670L / F660 / F680 / F609",
+        label = "ZXHN F670L / F660 / F680 / F609 (تجريبي)",
         brand = "ZTE",
         isGpon = true,
         isFullZyxelApi = false,
@@ -90,7 +90,7 @@ enum class RouterModelType(
         defaultUser = "admin"
     ),
     ZTE_GPON_F673_H(
-        label = "ZXHN F673AV9 / F6600P / H1600 (Wi-Fi 6)",
+        label = "ZXHN F673AV9 / F6600P / H1600 [VDSL2] (تجريبي)",
         brand = "ZTE",
         isGpon = true,
         isFullZyxelApi = false,
@@ -99,7 +99,7 @@ enum class RouterModelType(
         defaultUser = "admin"
     ),
     ZTE_H168N_H188A(
-        label = "ZXHN H168N / H188A / H198A (VDSL)",
+        label = "ZXHN H168N / H188A (VDSL) • H198A [Mesh AP] (تجريبي)",
         brand = "ZTE",
         isGpon = false,
         isFullZyxelApi = false,
@@ -110,7 +110,7 @@ enum class RouterModelType(
 
     // FiberHome — GPON ONT
     FIBERHOME_GPON(
-        label = "AN5506-04 / HG6143D / HG6245D / HG6543C",
+        label = "AN5506-04 / HG6143D / HG6245D / HG6543C (تجريبي)",
         brand = "FiberHome",
         isGpon = true,
         isFullZyxelApi = false,
@@ -119,9 +119,9 @@ enum class RouterModelType(
         defaultUser = "admin"
     ),
 
-    // Nokia / Alcatel-Lucent — GPON ONT
+    // Nokia / Alcatel-Lucent — GPON / XGS-PON ONT
     NOKIA_GPON(
-        label = "G-2425G-A / G-240W-C / G-140W-F / XS-2426G",
+        label = "G-2425G-A / G-240W-C / G-140W-F / XS-2426G [XGS-PON] (تجريبي)",
         brand = "Nokia",
         isGpon = true,
         isFullZyxelApi = false,
@@ -132,7 +132,7 @@ enum class RouterModelType(
 
     // TP-Link — GPON / XPON Fiber
     TPLINK_GPON(
-        label = "XX230v / XC220-G3v / TX-6610 / XZ000",
+        label = "XX230v / XC220-G3v [XPON] / TX-6610, XZ000 [بلا Wi-Fi] (تجريبي)",
         brand = "TP-Link",
         isGpon = true,
         isFullZyxelApi = false,
