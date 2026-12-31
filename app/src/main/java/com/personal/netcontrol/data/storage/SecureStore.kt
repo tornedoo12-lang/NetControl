@@ -361,6 +361,62 @@ class SecureStore(context: Context) {
         return next
     }
 
+    data class TrustedDeviceRecord(
+        val key: String,
+        val label: String,
+        val macs: List<String>,
+        val alert: Boolean = false
+    )
+
+    fun loadTrustedDevices(routerId: String): List<TrustedDeviceRecord> {
+        if (routerId.isBlank()) return emptyList()
+        val raw = prefs.getString("trusted_devices_$routerId", null) ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            val list = mutableListOf<TrustedDeviceRecord>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val key = o.optString("key", "").trim()
+                if (key.isBlank()) continue
+                val macArr = o.optJSONArray("macs")
+                val macs = mutableListOf<String>()
+                if (macArr != null) {
+                    for (m in 0 until macArr.length()) {
+                        val mc = macArr.optString(m, "").trim().lowercase()
+                        if (mc.isNotBlank()) macs.add(mc)
+                    }
+                }
+                list.add(
+                    TrustedDeviceRecord(
+                        key = key,
+                        label = o.optString("label", key),
+                        macs = macs.distinct().take(3),
+                        alert = o.optBoolean("alert", false)
+                    )
+                )
+            }
+            list
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveTrustedDevices(routerId: String, records: List<TrustedDeviceRecord>) {
+        if (routerId.isBlank()) return
+        val arr = org.json.JSONArray()
+        records.forEach { rec ->
+            val macArr = org.json.JSONArray()
+            rec.macs.distinct().take(3).forEach { macArr.put(it.lowercase()) }
+            arr.put(
+                org.json.JSONObject().apply {
+                    put("key", rec.key)
+                    put("label", rec.label)
+                    put("macs", macArr)
+                    put("alert", rec.alert)
+                }
+            )
+        }
+        prefs.edit().putString("trusted_devices_$routerId", arr.toString()).apply()
+    }
+
     fun loadDeviceHistory(routerId: String): List<com.personal.netcontrol.data.model.ConnectedDevice> {
         if (routerId.isBlank()) return emptyList()
         val raw = prefs.getString("dev_history_$routerId", null) ?: return emptyList()

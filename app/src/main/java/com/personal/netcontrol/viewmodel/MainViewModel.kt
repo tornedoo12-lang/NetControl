@@ -574,39 +574,96 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return n
     }
 
+    private fun buildTrustedDeviceKey(device: ConnectedDevice): String {
+        val host = normalizeKnownHostKey(device.hostName)
+        val vendor = device.vendorClassId.trim().lowercase()
+        return when {
+            host.isNotBlank() && vendor.isNotBlank() -> "$host|$vendor"
+            host.isNotBlank() -> host
+            else -> device.macAddress.trim().lowercase()
+        }
+    }
+
+    fun trustDevice(device: ConnectedDevice) {
+        val routerId = _uiState.value.activeRouter?.id.orEmpty()
+        if (routerId.isBlank() || device.macAddress.isBlank()) return
+        val key = buildTrustedDeviceKey(device)
+        val macLower = device.macAddress.trim().lowercase()
+        val current = store.loadTrustedDevices(routerId).toMutableList()
+        val idx = current.indexOfFirst { it.key == key || macLower in it.macs }
+        if (idx >= 0) {
+            val prev = current[idx]
+            current[idx] = prev.copy(
+                label = device.hostName.ifBlank { prev.label },
+                macs = (listOf(macLower) + prev.macs).distinct().take(3)
+            )
+        } else {
+            current.add(
+                SecureStore.TrustedDeviceRecord(
+                    key = key,
+                    label = device.hostName.ifBlank { macLower },
+                    macs = listOf(macLower),
+                    alert = false
+                )
+            )
+        }
+        store.saveTrustedDevices(routerId, current)
+        val remaining = _uiState.value.newlyDetectedDevices.filterNot {
+            it.macAddress.lowercase() == macLower || buildTrustedDeviceKey(it) == key
+        }
+        store.savePendingNewDevices(routerId, remaining)
+        _uiState.update { it.copy(newlyDetectedDevices = remaining) }
+    }
+
     private fun applyDevicesWithNewDetection(routerId: String, onlineDevices: List<ConnectedDevice>) {
         val prevHistory = if (routerId.isNotBlank()) {
             runCatching { store.loadDeviceHistory(routerId) }.getOrDefault(emptyList())
         } else emptyList()
+        val trustedRecords = if (routerId.isNotBlank()) {
+            runCatching { store.loadTrustedDevices(routerId) }.getOrDefault(emptyList()).toMutableList()
+        } else mutableListOf()
+        var trustedDirty = false
+
         val prevKnown = prevHistory.map { it.macAddress.lowercase() }.toSet()
-        val prevKnownHosts = prevHistory.mapNotNull { normalizeKnownHostKey(it.hostName).takeIf { k -> k.isNotBlank() } }.toSet()
-        val newDevs = if (prevKnown.isNotEmpty()) {
+        val trustedMacs = trustedRecords.flatMap { it.macs }.map { it.lowercase() }.toSet()
+        val trustedKeys = trustedRecords.map { it.key }.toSet()
+
+        val newDevs = if (prevKnown.isNotEmpty() || trustedRecords.isNotEmpty()) {
             onlineDevices.filter { d ->
                 if (!d.isActive || d.macAddress.isBlank()) return@filter false
                 val macLower = d.macAddress.lowercase()
-                if (macLower in prevKnown) return@filter false
-                val isRand = d.identitySource == "randomized_mac" || isLocallyAdministeredMac(d.macAddress)
-                val hostKey = normalizeKnownHostKey(d.hostName)
-                // Known phone/device rotating its private Wi-Fi MAC -> suppress false new-device alert
-                if (isRand && hostKey.isNotBlank() && hostKey in prevKnownHosts) return@filter false
-                // Unknown locally-administered MAC without matching hostname -> avoid immediate false-positive alert spam
-                if (isRand && hostKey.isBlank()) return@filter false
+                if (macLower in prevKnown || macLower in trustedMacs) return@filter false
+                val key = buildTrustedDeviceKey(d)
+                // Only suppress alert on randomized MAC when explicitly approved by the user in trusted_devices_$routerId
+                if (key.isNotBlank() && key in trustedKeys) {
+                    val idx = trustedRecords.indexOfFirst { it.key == key }
+                    if (idx >= 0) {
+                        val rec = trustedRecords[idx]
+                        trustedRecords[idx] = rec.copy(macs = (listOf(macLower) + rec.macs).distinct().take(3))
+                        trustedDirty = true
+                    }
+                    return@filter false
+                }
+                // Unknown devices (including unknown randomized MACs) MUST surface and NEVER be silently swallowed.
                 true
             }
         } else emptyList()
+
+        if (trustedDirty && routerId.isNotBlank()) {
+            runCatching { store.saveTrustedDevices(routerId, trustedRecords) }
+        }
         val mergedHistory = if (routerId.isNotBlank()) {
             runCatching { store.mergeDeviceHistory(routerId, onlineDevices) }.getOrNull()
         } else null
         val persistedPending = if (routerId.isNotBlank()) {
             runCatching { store.loadPendingNewDevices(routerId) }.getOrDefault(emptyList())
         } else emptyList()
-        // Drop stale pending alerts whose hostname is already known (e.g. rotated private MAC)
         val combinedPending = (persistedPending + _uiState.value.newlyDetectedDevices + newDevs)
             .distinctBy { it.macAddress.lowercase() }
             .filterNot { d ->
-                val isRand = d.identitySource == "randomized_mac" || isLocallyAdministeredMac(d.macAddress)
-                val hostKey = normalizeKnownHostKey(d.hostName)
-                isRand && hostKey.isNotBlank() && hostKey in prevKnownHosts
+                val macLower = d.macAddress.lowercase()
+                val key = buildTrustedDeviceKey(d)
+                macLower in trustedMacs || (key.isNotBlank() && key in trustedKeys)
             }
         if (routerId.isNotBlank()) {
             runCatching { store.savePendingNewDevices(routerId, combinedPending) }

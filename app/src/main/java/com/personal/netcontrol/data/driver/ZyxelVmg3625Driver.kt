@@ -59,8 +59,13 @@ class ZyxelVmg3625Driver(
             }
         }
     )
-    private val scheme = if (profile.useHttps) "https" else "http"
-    private val baseUrl = "$scheme://$effectiveHost"
+    @Volatile
+    private var effectiveScheme: String = if (profile.useHttps) "https" else "http"
+    private val scheme: String get() = effectiveScheme
+    private val baseUrl: String get() = "$effectiveScheme://$effectiveHost"
+    @Volatile
+    var usedHttpFallback: Boolean = false
+        private set
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     @Volatile
@@ -575,9 +580,42 @@ class ZyxelVmg3625Driver(
             cachedFirmware = basic.data.optString("SoftwareVersion", cachedFirmware).ifBlank { cachedFirmware }
         }
 
-        val rsaKey = when (val r = rawRequest("GET", "/getRSAPublickKey", useSession = false, encryptPayload = false, verboseLog = false)) {
-            is DriverResult.Success -> r.data.optString("RSAPublicKey", "")
+        var rsaRes = rawRequest("GET", "/getRSAPublickKey", useSession = false, encryptPayload = false, verboseLog = false)
+        var rsaKey = when (rsaRes) {
+            is DriverResult.Success -> rsaRes.data.optString("RSAPublicKey", "")
             is DriverResult.Error -> ""
+        }
+
+        // Local-only HTTP fallback when HTTPS hangs/fails on both basic info and RSA key fetch.
+        // Strictly gated on HTTP returning a valid RSA public key so credentials are NEVER sent raw.
+        if (basic is DriverResult.Error && rsaRes is DriverResult.Error) {
+            if (!isRemoteTarget && effectiveScheme == "https") {
+                val httpsErr = rsaRes.message.ifBlank { basic.message }
+                log("Scheme: https failed ($httpsErr) → probing http (local only)")
+                effectiveScheme = "http"
+                val httpRsa = rawRequest("GET", "/getRSAPublickKey", useSession = false, encryptPayload = false, verboseLog = false)
+                val httpKey = if (httpRsa is DriverResult.Success) httpRsa.data.optString("RSAPublicKey", "") else ""
+                if (httpKey.contains("BEGIN PUBLIC KEY")) {
+                    usedHttpFallback = true
+                    rsaRes = httpRsa
+                    rsaKey = httpKey
+                    log("Scheme: https failed ($httpsErr) → http OK (local only, RSA verified)")
+                } else {
+                    effectiveScheme = "https"
+                    log("Scheme: https failed ($httpsErr) → http RSA probe failed, aborting")
+                    return@withContext DriverResult.Error(
+                        "الراوتر مش بيرد — تعذر الوصول لصفحة الإدارة عبر HTTPS أو HTTP بمفتاح تشفير RSA. تحقق من تشغيل الراوتر واتصالك بالشبكة.",
+                        detail = httpsErr
+                    )
+                }
+            } else {
+                val errMsg = (rsaRes as? DriverResult.Error)?.message.orEmpty().ifBlank { basic.message }
+                log("Router unreachable: both getBasicInformation and getRSAPublickKey failed ($errMsg)")
+                return@withContext DriverResult.Error(
+                    "الراوتر مش بيرد — تعذر جلب المعلومات الأساسية ومفتاح التشفير. تحقق من تشغيل الراوتر واتصالك بالشبكة.",
+                    detail = errMsg
+                )
+            }
         }
 
         val innerPayload = JSONObject().apply {
@@ -593,7 +631,7 @@ class ZyxelVmg3625Driver(
             aesKey = generatedAesKey
             useAesEncryption = true
             runCatching {
-                log("Auth: RSA+AES-256-CBC")
+                log("Auth: RSA+AES-256-CBC (scheme=$effectiveScheme)")
                 encryptAes(innerPayload.toString(), generatedAesKey, rsaKey)
             }.getOrElse {
                 aesKey = null
@@ -603,10 +641,10 @@ class ZyxelVmg3625Driver(
                 )
             }
         } else {
-            if (isRemoteTarget || !profile.useHttps) {
+            if (isRemoteTarget || effectiveScheme != "https") {
                 log("Auth refused: no RSA key on ${if (isRemoteTarget) "remote" else "http"} target")
                 return@withContext DriverResult.Error(
-                    "الراوتر لم يرجع مفتاح تشفير RSA، ولن نرسل كلمة المرور بدون تشفير " +
+                    "الراوتر مش بيرد أو لم يرجع مفتاح تشفير RSA، ولن نرسل كلمة المرور بدون تشفير " +
                         (if (isRemoteTarget) "من خارج الشبكة" else "عبر HTTP غير المشفّر") +
                         ". فعّل HTTPS على الراوتر وحاول مجدداً."
                 )
