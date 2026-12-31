@@ -47,4 +47,12 @@ class RouterCapabilitiesUnitTest {
             assertEquals("Experimental flag mismatch for ${model.name}", expectedExperimental, model.isExperimental)
         }
     }
+
+    @Test
+    fun unknownGenericModelDefaultsToUnsupported() {
+        assertFalse(RouterModelType.GENERIC_GPON_WEB.supportsWifi)
+        assertFalse(RouterModelType.GENERIC_GPON_WEB.supports5GHz)
+        assertFalse(RouterModelType.FIBERHOME_GPON.supports5GHz)
+        assertFalse(RouterModelType.FIBERHOME_GPON.supportsWifi)
+    }
 }

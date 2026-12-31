@@ -86,6 +86,55 @@ class ZyxelVmg3625Driver(
             }
             return cleaned
         }
+
+        internal fun parseChTblMetrics(
+            arr: JSONArray,
+            is5GHz: Boolean,
+            allowedChannels: List<Int>,
+            sourceTag: String
+        ): ChannelScanReport? {
+            val objects = mutableListOf<JSONObject>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val sub = obj.optJSONArray("chTbl")
+                if (sub != null && sub.length() > 0) {
+                    for (j in 0 until sub.length()) {
+                        sub.optJSONObject(j)?.let { objects.add(it) }
+                    }
+                } else {
+                    objects.add(obj)
+                }
+            }
+            if (objects.isEmpty()) return null
+            val metricScoreMap = linkedMapOf<Int, ChannelScore>()
+            for (obj in objects) {
+                val ch = listOf("nu", "Channel", "channel", "ch", "Chan", "ChannelNumber")
+                    .firstNotNullOfOrNull { k ->
+                        if (obj.has(k)) obj.optString(k).trim().toIntOrNull() else null
+                    } ?: continue
+                val inBand = if (is5GHz) ch in 36..165 else ch in 1..13
+                if (!inBand) continue
+                val util = listOf("va", "Utilization", "utilization", "ChLoad", "Busy", "busy", "BusyPercent", "ChannelUtilization", "util")
+                    .firstNotNullOfOrNull { k ->
+                        if (obj.has(k)) obj.optString(k).trim().toDoubleOrNull() else null
+                    } ?: continue
+                val computedScore = (100.0 - util.coerceIn(0.0, 95.0)).toInt().coerceIn(5, 100)
+                metricScoreMap[ch] = ChannelScore(ch, computedScore, 0, util)
+            }
+            if (metricScoreMap.size < 3) return null
+            val filled = allowedChannels.map { ch ->
+                metricScoreMap[ch] ?: ChannelScore(ch, 50, 0, 50.0)
+            }
+            val best = filled.maxByOrNull { it.score }?.channel ?: allowedChannels.first()
+            return ChannelScanReport(
+                band = if (is5GHz) "5GHz" else "2.4GHz",
+                bestChannel = best,
+                totalNetworksScanned = 0,
+                scores = filled.map { it.copy(isRecommended = it.channel == best) },
+                sourceLabel = "الراوتر",
+                sourceDetail = "تحليل القنوات الداخلي من الراوتر ($sourceTag)"
+            )
+        }
     }
 
     private fun formatRsaFingerprintGrouped(sha256Hex: String): String =
@@ -2288,6 +2337,7 @@ class ZyxelVmg3625Driver(
         ownBssid: String,
         sourceTag: String
     ): ChannelScanReport? {
+        Companion.parseChTblMetrics(arr, is5GHz, allowedChannels, sourceTag)?.let { return it }
         val objects = mutableListOf<JSONObject>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue

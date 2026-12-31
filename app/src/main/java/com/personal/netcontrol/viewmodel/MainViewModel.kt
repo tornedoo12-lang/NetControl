@@ -941,6 +941,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 is DriverResult.Success -> _uiState.update { it.copy(dslInfo = r.data) }
                 is DriverResult.Error -> _uiState.update { it.copy(errorMessage = r.message) }
             }
+            refreshWanUsage()
             endBusy()
         }
     }
@@ -1364,7 +1365,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshPhoneUsage() {
+    fun refreshWanUsage() {
         viewModelScope.launch(Dispatchers.IO) {
             val d = driver
             val routerId = _uiState.value.activeRouter?.id.orEmpty()

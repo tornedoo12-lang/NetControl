@@ -33,6 +33,7 @@ fun LineInfoScreen(
 ) {
     val nc = LocalNcColors.current
     val dsl = state.dslInfo
+    androidx.compose.runtime.LaunchedEffect(Unit) { onRefresh() }
     val stars = (dsl.qualityPercent / 20).coerceIn(1, 5)
     val qColor = when {
         dsl.qualityPercent >= 85 -> NcColors.SuccessGreen

@@ -8,8 +8,8 @@ enum class RouterModelType(
     val defaultHost: String = "192.168.1.1",
     val defaultHttps: Boolean = true,
     val defaultUser: String = "admin",
-    val supports5GHz: Boolean = true,
-    val supportsWifi: Boolean = true,
+    val supports5GHz: Boolean = false,
+    val supportsWifi: Boolean = false,
     val isExperimental: Boolean = true
 ) {
     // Zyxel — Full native DAL/API support (only VMG3625-T50B is live-verified)
@@ -32,7 +32,9 @@ enum class RouterModelType(
         isFullZyxelApi = true,
         defaultHost = "192.168.1.1",
         defaultHttps = true,
-        defaultUser = "admin"
+        defaultUser = "admin",
+        supports5GHz = true,
+        supportsWifi = true
     ),
     ZYXEL_PMG5317(
         label = "PMG5317 (GPON • 2.4GHz فقط) (تجريبي)",
@@ -42,7 +44,8 @@ enum class RouterModelType(
         defaultHost = "192.168.1.1",
         defaultHttps = true,
         defaultUser = "admin",
-        supports5GHz = false
+        supports5GHz = false,
+        supportsWifi = true
     ),
     ZYXEL_GPON_PX(
         label = "PX5301 / PX3301 (GPON) (تجريبي)",
@@ -51,7 +54,9 @@ enum class RouterModelType(
         isFullZyxelApi = true,
         defaultHost = "192.168.1.1",
         defaultHttps = true,
-        defaultUser = "admin"
+        defaultUser = "admin",
+        supports5GHz = true,
+        supportsWifi = true
     ),
     ZYXEL_DX5401(
         label = "DX5401 (VDSL2) (تجريبي)",
@@ -61,7 +66,8 @@ enum class RouterModelType(
         defaultHost = "192.168.1.1",
         defaultHttps = true,
         defaultUser = "admin",
-        supports5GHz = true
+        supports5GHz = true,
+        supportsWifi = true
     ),
 
     // Huawei — GPON ONT & VDSL
@@ -72,7 +78,9 @@ enum class RouterModelType(
         isFullZyxelApi = false,
         defaultHost = "192.168.100.1",
         defaultHttps = false,
-        defaultUser = "root"
+        defaultUser = "root",
+        supports5GHz = true,
+        supportsWifi = true
     ),
     HUAWEI_HG8245H(
         label = "HG8245H (GPON • 2.4GHz فقط) (تجريبي)",
@@ -82,7 +90,8 @@ enum class RouterModelType(
         defaultHost = "192.168.100.1",
         defaultHttps = false,
         defaultUser = "root",
-        supports5GHz = false
+        supports5GHz = false,
+        supportsWifi = true
     ),
     HUAWEI_GPON_WIFI6(
         label = "EG8145X6 / EG8041X6 (GPON Wi-Fi 6) (تجريبي)",
@@ -91,7 +100,9 @@ enum class RouterModelType(
         isFullZyxelApi = false,
         defaultHost = "192.168.100.1",
         defaultHttps = false,
-        defaultUser = "root"
+        defaultUser = "root",
+        supports5GHz = true,
+        supportsWifi = true
     ),
     HUAWEI_EG8245H5(
         label = "EG8245H5 (GPON • 2.4GHz فقط) (تجريبي)",
@@ -101,7 +112,8 @@ enum class RouterModelType(
         defaultHost = "192.168.100.1",
         defaultHttps = false,
         defaultUser = "root",
-        supports5GHz = false
+        supports5GHz = false,
+        supportsWifi = true
     ),
     HUAWEI_DG8045(
         label = "EchoLife DG8045 (VDSL • 2.4GHz فقط) (تجريبي)",
@@ -111,7 +123,8 @@ enum class RouterModelType(
         defaultHost = "192.168.1.1",
         defaultHttps = true,
         defaultUser = "admin",
-        supports5GHz = false
+        supports5GHz = false,
+        supportsWifi = true
     ),
     HUAWEI_HG630_DG8045(
         label = "DN8245V-56 / HG633 (VDSL) (تجريبي)",
@@ -121,7 +134,8 @@ enum class RouterModelType(
         defaultHost = "192.168.1.1",
         defaultHttps = true,
         defaultUser = "admin",
-        supports5GHz = true
+        supports5GHz = true,
+        supportsWifi = true
     ),
     HUAWEI_HG630V2(
         label = "HG630V2 (VDSL • user افتراضي) (تجريبي)",
@@ -131,7 +145,8 @@ enum class RouterModelType(
         defaultHost = "192.168.1.1",
         defaultHttps = true,
         defaultUser = "user",
-        supports5GHz = false
+        supports5GHz = false,
+        supportsWifi = true
     ),
 
     // ZTE — GPON ONT & VDSL
@@ -142,7 +157,8 @@ enum class RouterModelType(
         isFullZyxelApi = false,
         defaultHost = "192.168.1.1",
         defaultHttps = false,
-        defaultUser = "admin"
+        defaultUser = "admin",
+        supportsWifi = true
     ),
     ZTE_GPON_F673_H(
         label = "ZXHN F673AV9 / F6600P (GPON Wi-Fi 6) (تجريبي)",
@@ -151,7 +167,9 @@ enum class RouterModelType(
         isFullZyxelApi = false,
         defaultHost = "192.168.1.1",
         defaultHttps = true,
-        defaultUser = "admin"
+        defaultUser = "admin",
+        supports5GHz = true,
+        supportsWifi = true
     ),
     ZTE_H1600(
         label = "ZXHN H1600 (VDSL2) (تجريبي)",
@@ -161,7 +179,8 @@ enum class RouterModelType(
         defaultHost = "192.168.1.1",
         defaultHttps = true,
         defaultUser = "admin",
-        supports5GHz = true
+        supports5GHz = true,
+        supportsWifi = true
     ),
     ZTE_H168N_H188A(
         label = "ZXHN H168N / H188A (VDSL) (تجريبي)",
@@ -170,7 +189,8 @@ enum class RouterModelType(
         isFullZyxelApi = false,
         defaultHost = "192.168.1.1",
         defaultHttps = false,
-        defaultUser = "admin"
+        defaultUser = "admin",
+        supportsWifi = true
     ),
     ZTE_H198A(
         label = "ZXHN H198A (Mesh AP) (تجريبي)",
@@ -180,10 +200,11 @@ enum class RouterModelType(
         defaultHost = "192.168.1.1",
         defaultHttps = false,
         defaultUser = "admin",
-        supports5GHz = true
+        supports5GHz = true,
+        supportsWifi = true
     ),
 
-    // FiberHome — GPON ONT
+    // FiberHome — GPON ONT (unverified hardware flags stay conservative false by default)
     FIBERHOME_GPON(
         label = "AN5506-04 / HG6143D / HG6245D / HG6543C (تجريبي)",
         brand = "FiberHome",
@@ -202,7 +223,8 @@ enum class RouterModelType(
         isFullZyxelApi = false,
         defaultHost = "192.168.1.254",
         defaultHttps = true,
-        defaultUser = "userAdmin"
+        defaultUser = "userAdmin",
+        supportsWifi = true
     ),
     NOKIA_XS_2426G(
         label = "XS-2426G (XGS-PON) (تجريبي)",
@@ -212,7 +234,8 @@ enum class RouterModelType(
         defaultHost = "192.168.1.254",
         defaultHttps = true,
         defaultUser = "userAdmin",
-        supports5GHz = true
+        supports5GHz = true,
+        supportsWifi = true
     ),
 
     // TP-Link — GPON / XPON Fiber
@@ -223,7 +246,8 @@ enum class RouterModelType(
         isFullZyxelApi = false,
         defaultHost = "192.168.1.1",
         defaultHttps = true,
-        defaultUser = "admin"
+        defaultUser = "admin",
+        supportsWifi = true
     ),
     TPLINK_XC220_G3V(
         label = "XC220-G3v (XPON) (تجريبي)",
@@ -233,7 +257,8 @@ enum class RouterModelType(
         defaultHost = "192.168.1.1",
         defaultHttps = true,
         defaultUser = "admin",
-        supports5GHz = true
+        supports5GHz = true,
+        supportsWifi = true
     ),
     TPLINK_TX6610_XZ000(
         label = "TX-6610 / XZ000-G3 (GPON ONT • بلا Wi-Fi) (تجريبي)",
