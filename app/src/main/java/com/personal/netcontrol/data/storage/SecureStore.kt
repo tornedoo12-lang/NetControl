@@ -388,7 +388,7 @@ class SecureStore(context: Context) {
                     }
                 }
                 val isAlert = o.optBoolean("alert", false)
-                val isTrustedVal = if (o.has("isTrusted")) o.optBoolean("isTrusted", false) else !isAlert
+                val isTrustedVal = if (o.has("isTrusted")) o.optBoolean("isTrusted", false) else true
                 list.add(
                     TrustedDeviceRecord(
                         key = key,

@@ -95,6 +95,48 @@ class RedirectSafetyMockWebServerTest {
     }
 
     @Test
+    fun blocksEncodedWpsWithMalformedTrailingPercentBeforeWire() {
+        val client = LocalNetworkClient.buildLanClient(
+            targetHost = server.hostName,
+            allowCleartext = true
+        )
+        val req = Request.Builder()
+            .url(server.url("/cgi-bin/%77ps_handle?a=100%"))
+            .get()
+            .build()
+
+        var blocked = false
+        try {
+            client.newCall(req).execute().use { }
+        } catch (_: LocalNetworkClient.BlockedRouterPathException) {
+            blocked = true
+        }
+        assertTrue("Expected BlockedRouterPathException for %77ps_handle?a=100%", blocked)
+        assertEquals("Server must receive zero requests", 0, server.requestCount)
+    }
+
+    @Test
+    fun blocksSixLayerEncodedWpsBeforeWire() {
+        val client = LocalNetworkClient.buildLanClient(
+            targetHost = server.hostName,
+            allowCleartext = true
+        )
+        val req = Request.Builder()
+            .url(server.url("/cgi-bin/%252525252577ps_handle"))
+            .get()
+            .build()
+
+        var blocked = false
+        try {
+            client.newCall(req).execute().use { }
+        } catch (_: LocalNetworkClient.BlockedRouterPathException) {
+            blocked = true
+        }
+        assertTrue("Expected BlockedRouterPathException for 6-layer encoded WPS path", blocked)
+        assertEquals("Server must receive zero requests", 0, server.requestCount)
+    }
+
+    @Test
     fun allowsSafePingRedirectAndStatusRequest() {
         server.enqueue(
             MockResponse()

@@ -49,13 +49,39 @@ object LocalNetworkClient {
 
     val UNSAFE_DISCOVERY_REGEX = Regex("(wps|pbc|pair|stapin)", RegexOption.IGNORE_CASE)
 
+    private fun hexVal(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> -1
+    }
+
+    internal fun decodePercentLenient(input: String): String {
+        val out = java.io.ByteArrayOutputStream(input.length)
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            if (ch == '%' && i + 2 < input.length) {
+                val h1 = hexVal(input[i + 1])
+                val h2 = hexVal(input[i + 2])
+                if (h1 >= 0 && h2 >= 0) {
+                    out.write((h1 shl 4) or h2)
+                    i += 3
+                    continue
+                }
+            }
+            out.write(ch.toString().toByteArray(Charsets.UTF_8))
+            i++
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
+
     fun isUnsafeRouterPath(pathOrUrl: String): Boolean {
         var current = pathOrUrl
-        for (i in 0 until 5) {
+        val maxRounds = maxOf(1, pathOrUrl.length)
+        for (round in 0 until maxRounds) {
             if (UNSAFE_DISCOVERY_REGEX.containsMatchIn(current)) return true
-            val decoded = runCatching {
-                java.net.URLDecoder.decode(current, "UTF-8")
-            }.getOrDefault(current)
+            val decoded = decodePercentLenient(current)
             if (decoded == current) break
             current = decoded
         }
