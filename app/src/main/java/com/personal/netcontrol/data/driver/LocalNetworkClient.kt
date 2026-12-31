@@ -114,9 +114,10 @@ object LocalNetworkClient {
         val builder = OkHttpClient.Builder()
             .cookieJar(jar)
             .connectionSpecs(specs)
-            .connectTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(14, TimeUnit.SECONDS)
             .writeTimeout(14, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
 
         val trustThisHost = isPrivateTarget || allowSelfSigned

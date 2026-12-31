@@ -38,6 +38,7 @@ fun DevicesScreen(
     onSaveAlias: (String, String) -> Unit,
     onToggleAlert: (String) -> Unit,
     onForgetDevice: (String) -> Unit = {},
+    onTrustDevice: (ConnectedDevice) -> Unit = {},
     onBack: (() -> Unit)? = null
 ) {
     val nc = LocalNcColors.current
@@ -118,7 +119,8 @@ fun DevicesScreen(
                             onRename = { renameTarget = device },
                             onToggleAlert = { onToggleAlert(device.macAddress) },
                             onBlock = { blockConfirm = device },
-                            onForget = null
+                            onForget = null,
+                            onTrust = { onTrustDevice(device) }
                         )
                     }
                 }
@@ -480,7 +482,8 @@ private fun DeviceCard(
     onRename: () -> Unit,
     onToggleAlert: () -> Unit,
     onBlock: () -> Unit,
-    onForget: (() -> Unit)?
+    onForget: (() -> Unit)?,
+    onTrust: (() -> Unit)? = null
 ) {
     val nc = LocalNcColors.current
     val badgeIcon = deviceIconFor(device)
@@ -573,6 +576,13 @@ private fun DeviceCard(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (onTrust != null) {
+                    TextButton(onClick = onTrust) {
+                        Icon(Icons.Rounded.VerifiedUser, null, tint = NcColors.SuccessGreen, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("موثوق", color = NcColors.SuccessGreen, fontSize = 12.sp)
+                    }
+                }
                 TextButton(onClick = onRename) {
                     Icon(Icons.Rounded.Edit, null, tint = NcColors.SkyBlue, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
