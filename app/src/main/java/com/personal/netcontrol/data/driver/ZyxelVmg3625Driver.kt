@@ -185,7 +185,7 @@ class ZyxelVmg3625Driver(
         return envelope
     }
 
-    private val UNSAFE_DISCOVERY_REGEX = Regex("(wps|pbc|pair|stapin)", RegexOption.IGNORE_CASE)
+    private val UNSAFE_DISCOVERY_REGEX get() = LocalNetworkClient.UNSAFE_DISCOVERY_REGEX
 
     private fun redactSecrets(text: String): String {
         val withoutUrlKeys = text.replace(
@@ -637,14 +637,24 @@ class ZyxelVmg3625Driver(
             put("SHA512_password", false)
         }
 
+        var pendingHttpsPinSha256: String? = null
         val loginBody: JSONObject = if (rsaKey.contains("BEGIN PUBLIC KEY")) {
             val rsaSha256 = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(rsaKey.trim().toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
+            val pinned = store?.loadPinnedRouterRsaSha256(sessionStorageKey).orEmpty()
             if (effectiveScheme == "https") {
-                store?.savePinnedRouterRsaSha256(sessionStorageKey, rsaSha256)
+                if (pinned.isNotBlank() && pinned != rsaSha256) {
+                    log("Auth refused: HTTPS RSA fingerprint mismatch against pinned key")
+                    return@withContext DriverResult.Error(
+                        "تحذير أمني: بصمة مفتاح التشفير على HTTPS تغيرت عن المحفوظة سابقاً — تم إيقاف تسجيل الدخول لحماية كلمة المرور. يرجى التحقق من الراوتر قبل إعادة التثبيت."
+                    )
+                }
+                if (pinned.isBlank()) {
+                    // Defer saving until POST /UserLogin succeeds so failed logins never pin a key.
+                    pendingHttpsPinSha256 = rsaSha256
+                }
             } else {
-                val pinned = store?.loadPinnedRouterRsaSha256(sessionStorageKey).orEmpty()
                 if (pinned.isBlank()) {
                     log("Auth refused: no pinned HTTPS RSA fingerprint for HTTP login")
                     return@withContext DriverResult.Error(
@@ -662,7 +672,7 @@ class ZyxelVmg3625Driver(
             aesKey = generatedAesKey
             useAesEncryption = true
             runCatching {
-                log("Auth: RSA+AES-256-CBC (scheme=$effectiveScheme, pin=${rsaSha256.take(10)})")
+                log("Auth: RSA+AES-256-CBC (scheme=$effectiveScheme)")
                 encryptAes(innerPayload.toString(), generatedAesKey, rsaKey)
             }.getOrElse {
                 aesKey = null
@@ -709,6 +719,9 @@ class ZyxelVmg3625Driver(
                 if (sk.isNotBlank()) sessionKey = sk
                 if (resultCode.isNotBlank() && resultCode != "ZCFG_SUCCESS") {
                     return@withContext DriverResult.Error("رفض الراوتر تسجيل الدخول ($resultCode).")
+                }
+                if (effectiveScheme == "https" && !pendingHttpsPinSha256.isNullOrBlank()) {
+                    store?.savePinnedRouterRsaSha256(sessionStorageKey, pendingHttpsPinSha256)
                 }
                 val ak = aesKey
                 if (!sk.isNullOrBlank() && ak != null) {

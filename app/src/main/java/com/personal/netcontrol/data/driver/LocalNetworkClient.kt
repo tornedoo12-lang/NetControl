@@ -45,6 +45,11 @@ object LocalNetworkClient {
         }
     }
 
+    val UNSAFE_DISCOVERY_REGEX = Regex("(wps|pbc|pair|stapin)", RegexOption.IGNORE_CASE)
+
+    fun isUnsafeRouterPath(pathOrUrl: String): Boolean =
+        UNSAFE_DISCOVERY_REGEX.containsMatchIn(pathOrUrl)
+
     fun buildLanClient(
         targetHost: String,
         initialCookieHeader: String = "",
@@ -119,6 +124,20 @@ object LocalNetworkClient {
             .writeTimeout(14, TimeUnit.SECONDS)
             .callTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
+            .addNetworkInterceptor { chain ->
+                val req = chain.request()
+                val reqTarget = req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
+                if (isUnsafeRouterPath(reqTarget)) {
+                    throw java.io.IOException("Blocked unsafe router path")
+                }
+                val resp = chain.proceed(req)
+                val location = resp.header("Location")
+                if (resp.isRedirect && !location.isNullOrBlank() && isUnsafeRouterPath(location)) {
+                    resp.close()
+                    throw java.io.IOException("Blocked unsafe redirect target")
+                }
+                resp
+            }
 
         val trustThisHost = isPrivateTarget || allowSelfSigned
         if (trustThisHost) {
