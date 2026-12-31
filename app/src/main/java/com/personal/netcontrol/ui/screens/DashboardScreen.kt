@@ -355,13 +355,6 @@ fun DashboardScreen(
                     iconTint = NcColors.SuccessGreen,
                     onClick = { onNavigate("line_info") }
                 )
-                SettingsRowCard(
-                    title = "استهلاك هذا الهاتف",
-                    subtitle = "متابعة الباقة (واي فاي + بيانات الموبايل)",
-                    icon = Icons.Rounded.DataUsage,
-                    iconTint = NcColors.WarningAmber,
-                    onClick = { onNavigate("data_usage") }
-                )
             }
         }
 

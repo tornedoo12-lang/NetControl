@@ -116,22 +116,14 @@ fun ToolsScreen(
                                 activeTool = "lan"
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            ToolCard("استهلاك هذا الهاتف", "اليوم والشهر", Icons.Rounded.DataUsage, NcColors.SuccessGreen, Modifier.weight(1f)) {
-                                onOpenDataUsage()
-                            }
-                            if (com.personal.netcontrol.BuildConfig.DEBUG) {
+                        if (com.personal.netcontrol.BuildConfig.DEBUG) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 ToolCard("كود وسورس البرنامج", "عرض ونسخ ملفات الكود", Icons.Rounded.Code, NcColors.SoftViolet, Modifier.weight(1f)) {
                                     activeTool = "source"
                                 }
-                            }
-                        }
-                        if (com.personal.netcontrol.BuildConfig.DEBUG) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 ToolCard("عيّنة تشخيص منقّحة", "بدون أسرار أو MAC (DEBUG)", Icons.Rounded.BugReport, NcColors.CyanGlow, Modifier.weight(1f)) {
                                     activeTool = "fixture"
                                 }
-                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }

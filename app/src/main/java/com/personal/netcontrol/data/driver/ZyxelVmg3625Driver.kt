@@ -2263,7 +2263,7 @@ class ZyxelVmg3625Driver(
                 "NeighborAP", "neighbor", "neighbors", "APList", "apList", "ScanResult", "results",
                 "Channels", "channels", "SiteSurvey", "survey", "ChannelStatus", "channelStatus",
                 "apCountList", "data", "list", "chScanData", "WiFiChScanGetData", "channelList",
-                "chList", "result", "Object", "table", "rows", "items"
+                "chList", "chTbl", "result", "Object", "table", "rows", "items"
             )) {
                 val sub = obj.optJSONArray(nestedKey)
                 if (sub != null && sub.length() > 0) {
@@ -2283,7 +2283,7 @@ class ZyxelVmg3625Driver(
             val ch = readIntOrNull(obj, "nu", "Channel", "channel", "ch", "Chan", "ChannelNumber") ?: continue
             val inBand = if (is5GHz) ch in 36..165 else ch in 1..13
             if (!inBand) continue
-            val util = readDoubleOrNull(obj, "Utilization", "utilization", "ChLoad", "Busy", "busy", "BusyPercent", "ChannelUtilization", "util")
+            val util = readDoubleOrNull(obj, "va", "Utilization", "utilization", "ChLoad", "Busy", "busy", "BusyPercent", "ChannelUtilization", "util")
             val scoreDirect = readDoubleOrNull(obj, "Score", "score", "Quality", "quality", "ChannelQuality", "chScore", "rank")
             val noise = readDoubleOrNull(obj, "Noise", "noise", "NoiseFloor")
             val count = readIntOrNull(obj, "APCount", "apCount", "ap_count", "Count", "count", "NumAP", "BssCount", "ap", "apNum", "APNum", "cnt", "num") ?: 0

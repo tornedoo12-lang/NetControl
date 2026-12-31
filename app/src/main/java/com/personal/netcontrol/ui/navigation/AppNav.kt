@@ -242,7 +242,7 @@ fun NetControlApp(viewModel: MainViewModel) {
                     onRunDnsBenchmark = { viewModel.runDnsBenchmark() },
                     onRefreshSignal = { viewModel.refreshWifiSignal() },
                     onScanLan = { viewModel.runLanScan() },
-                    onOpenDataUsage = { navController.navigate("data_usage") }
+                    onOpenDataUsage = {}
                 )
             }
 
@@ -263,7 +263,7 @@ fun NetControlApp(viewModel: MainViewModel) {
                     onRunDnsBenchmark = { viewModel.runDnsBenchmark() },
                     onRefreshSignal = { viewModel.refreshWifiSignal() },
                     onScanLan = { viewModel.runLanScan() },
-                    onOpenDataUsage = { navController.navigate("data_usage") },
+                    onOpenDataUsage = {},
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -272,15 +272,6 @@ fun NetControlApp(viewModel: MainViewModel) {
                 LineInfoScreen(
                     state = state,
                     onRefresh = { viewModel.refreshDslInfo() },
-                    onBack = { navController.popBackStack() }
-                )
-            }
-
-            composable("data_usage") {
-                DataUsageScreen(
-                    state = state,
-                    onRefresh = { viewModel.refreshPhoneUsage() },
-                    onSetQuota = { viewModel.updateQuotaGb(it) },
                     onBack = { navController.popBackStack() }
                 )
             }
