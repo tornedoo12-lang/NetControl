@@ -185,7 +185,7 @@ class ZyxelVmg3625Driver(
         return envelope
     }
 
-    private val UNSAFE_DISCOVERY_REGEX = Regex("\\b(wps|pbc|pin|pair)\\b", RegexOption.IGNORE_CASE)
+    private val UNSAFE_DISCOVERY_REGEX = Regex("(wps|pbc|pair|stapin)", RegexOption.IGNORE_CASE)
 
     private fun redactSecrets(text: String): String {
         val withoutUrlKeys = text.replace(
