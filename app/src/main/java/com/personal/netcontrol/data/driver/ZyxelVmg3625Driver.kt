@@ -276,6 +276,7 @@ class ZyxelVmg3625Driver(
             val callClient = if (readTimeoutSec != null && readTimeoutSec > 0L) {
                 client.newBuilder()
                     .readTimeout(readTimeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+                    .callTimeout(readTimeoutSec + 10L, java.util.concurrent.TimeUnit.SECONDS)
                     .build()
             } else {
                 client
@@ -1244,6 +1245,7 @@ class ZyxelVmg3625Driver(
         suspend fun applyWirelessWlCheck() {
             val checkClient = client.newBuilder()
                 .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(70, java.util.concurrent.TimeUnit.SECONDS)
                 .build()
             runCatching {
                 val req = Request.Builder()
@@ -1548,6 +1550,7 @@ class ZyxelVmg3625Driver(
         val normPath = path.replace("/./", "/").let { if (it.startsWith("/")) it else "/$it" }
         val fetchClient = client.newBuilder()
             .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(35, java.util.concurrent.TimeUnit.SECONDS)
             .build()
         runCatching {
             val req = Request.Builder()
@@ -1952,8 +1955,14 @@ class ZyxelVmg3625Driver(
         ownSsid: String,
         ownBssid: String
     ): ChannelScanReport? = withContext(Dispatchers.IO) {
+        val cgiLower = cgi.lowercase()
+        if (cgiLower.contains("wps") || cgiLower.contains("pbc") || cgiLower.contains("pin") || cgiLower.contains("pair")) {
+            log("RouterScan: blocked unsafe discovery path [$cgi]")
+            return@withContext null
+        }
         val scanClient = client.newBuilder()
             .readTimeout(24, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(34, java.util.concurrent.TimeUnit.SECONDS)
             .build()
         val rawText = runCatching {
             val req = Request.Builder()
