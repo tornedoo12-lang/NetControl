@@ -526,6 +526,64 @@ fun NetControlApp(viewModel: MainViewModel) {
                 Text(data.visuals.message, color = nc.textPrimary)
             }
         }
+
+        state.pendingRsaPinPrompt?.let { prompt ->
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissPendingRsaPin() },
+                containerColor = nc.cardElevatedColor,
+                title = {
+                    Text(
+                        text = if (prompt.isKeyChange) "تحذير: تغيّر بصمة مفتاح الراوتر" else "تأكيد بصمة مفتاح الراوتر",
+                        color = if (prompt.isKeyChange) NcColors.DangerRose else nc.textPrimary,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (prompt.isKeyChange) {
+                                "مفتاح التشفير (RSA) للراوتر ${prompt.host} (${prompt.scheme}) تغيّر عن البصمة المحفوظة سابقاً. لم يتم إرسال كلمة المرور بعد."
+                            } else {
+                                "هذه أول مرة تتصل فيها بالراوتر ${prompt.host} (${prompt.scheme}). تحقق من البصمة التالية قبل السماح بإرسال كلمة المرور:"
+                            },
+                            color = nc.textSecondary,
+                            fontSize = 13.sp
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = nc.cardColor
+                        ) {
+                            Text(
+                                text = prompt.groupedFingerprint,
+                                color = nc.textPrimary,
+                                fontSize = 12.sp,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                        Text(
+                            text = "لن تُحفظ البصمة إلا بعد نجاح تسجيل الدخول فعلياً.",
+                            color = nc.textSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.confirmPendingRsaPin() }) {
+                        Text(
+                            text = if (prompt.isKeyChange) "إعادة التثبيت والمتابعة" else "تأكيد والمتابعة",
+                            color = if (prompt.isKeyChange) NcColors.WarningAmber else NcColors.SuccessGreen,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissPendingRsaPin() }) {
+                        Text("إلغاء", color = nc.textSecondary)
+                    }
+                }
+            )
+        }
     }
 }
 

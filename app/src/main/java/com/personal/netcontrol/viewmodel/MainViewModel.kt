@@ -106,7 +106,8 @@ data class AppUiState(
     val lastCrashReport: String? = null,
     val newlyDetectedDevices: List<ConnectedDevice> = emptyList(),
     val connectedModeIsRemote: Boolean? = null,
-    val usingHttpFallback: Boolean = false
+    val usingHttpFallback: Boolean = false,
+    val pendingRsaPinPrompt: ZyxelVmg3625Driver.RsaPinPrompt? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -302,7 +303,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun connectToRouter(profile: RouterProfile, onSuccess: () -> Unit) {
+    private var pendingRsaPinProfile: RouterProfile? = null
+    private var pendingRsaPinOnSuccess: (() -> Unit)? = null
+
+    fun confirmPendingRsaPin() {
+        val prompt = _uiState.value.pendingRsaPinPrompt ?: return
+        val profile = pendingRsaPinProfile ?: return
+        val cb = pendingRsaPinOnSuccess ?: {}
+        _uiState.update { it.copy(pendingRsaPinPrompt = null, errorMessage = null) }
+        connectToRouter(profile, approvedRsaPinSha256 = prompt.sha256Hex, onSuccess = cb)
+    }
+
+    fun dismissPendingRsaPin() {
+        pendingRsaPinProfile = null
+        pendingRsaPinOnSuccess = null
+        _uiState.update { it.copy(pendingRsaPinPrompt = null) }
+    }
+
+    fun connectToRouter(
+        profile: RouterProfile,
+        approvedRsaPinSha256: String? = null,
+        onSuccess: () -> Unit
+    ) {
         if (_uiState.value.isConnecting) {
             _uiState.update { it.copy(feedbackMessage = "جاري الاتصال بالفعل، انتظر لحظة...") }
             return
@@ -319,7 +341,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     activeRouter = profile.copy(password = ""),
                     connectedModeIsRemote = full.isUsingRemote(),
                     connectionStage = "جاري الاتصال بالراوتر...",
-                    errorMessage = null
+                    errorMessage = null,
+                    pendingRsaPinPrompt = null
                 )
             }
             try {
@@ -333,7 +356,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     RouterModelType.DEMO -> DemoRouterDriver()
                     RouterModelType.ZYXEL_VMG3625_T50B,
                     RouterModelType.ZYXEL_GPON_PMG,
-                    RouterModelType.ZYXEL_GPON_PX -> ZyxelVmg3625Driver(full, store)
+                    RouterModelType.ZYXEL_GPON_PX -> ZyxelVmg3625Driver(
+                        full,
+                        store,
+                        approvedRsaPinSha256 = approvedRsaPinSha256
+                    )
                     RouterModelType.HUAWEI_GPON_HG_EG,
                     RouterModelType.HUAWEI_GPON_WIFI6,
                     RouterModelType.HUAWEI_DG8045,
@@ -351,6 +378,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 when (val res = newDriver.connectAndLogin()) {
                     is DriverResult.Success -> {
+                        pendingRsaPinProfile = null
+                        pendingRsaPinOnSuccess = null
                         val updatedProfile = full.copy(lastConnectedMillis = System.currentTimeMillis())
                         val safeUpdated = updatedProfile.copy(password = "")
                         val updatedList = _uiState.value.routers.map { if (it.id == updatedProfile.id) safeUpdated else it }
@@ -363,6 +392,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 routers = updatedList,
                                 activeRouter = safeUpdated,
                                 usingHttpFallback = (newDriver as? ZyxelVmg3625Driver)?.usedHttpFallback == true,
+                                pendingRsaPinPrompt = null,
                                 isConnecting = false,
                                 isConnected = true,
                                 overview = res.data,
@@ -377,12 +407,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     is DriverResult.Error -> {
+                        val pinPrompt = (newDriver as? ZyxelVmg3625Driver)?.pendingRsaPinConfirmation
+                        if (pinPrompt != null) {
+                            pendingRsaPinProfile = profile
+                            pendingRsaPinOnSuccess = onSuccess
+                        }
                         _uiState.update {
                             it.copy(
                                 isConnecting = false,
                                 isConnected = false,
                                 connectionStage = "",
-                                errorMessage = res.message,
+                                pendingRsaPinPrompt = pinPrompt,
+                                errorMessage = if (pinPrompt != null) null else res.message,
                                 diagnosticLogs = newDriver.diagnosticLog
                             )
                         }

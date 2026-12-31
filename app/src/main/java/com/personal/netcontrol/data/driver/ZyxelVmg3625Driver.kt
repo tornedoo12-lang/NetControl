@@ -37,8 +37,25 @@ import javax.crypto.spec.SecretKeySpec
  */
 class ZyxelVmg3625Driver(
     private val profile: RouterProfile,
-    private val store: SecureStore? = null
+    private val store: SecureStore? = null,
+    private val approvedRsaPinSha256: String? = null
 ) : RouterDriver {
+
+    data class RsaPinPrompt(
+        val storageKey: String,
+        val host: String,
+        val scheme: String,
+        val sha256Hex: String,
+        val groupedFingerprint: String,
+        val isKeyChange: Boolean
+    )
+
+    @Volatile
+    var pendingRsaPinConfirmation: RsaPinPrompt? = null
+        private set
+
+    private fun formatRsaFingerprintGrouped(sha256Hex: String): String =
+        sha256Hex.uppercase().chunked(4).joinToString(" ")
 
     private val effectiveHost: String = profile.activeHost()
     private val sessionStorageKey: String = "${profile.id}|$effectiveHost"
@@ -648,13 +665,40 @@ class ZyxelVmg3625Driver(
                 .joinToString("") { "%02x".format(it) }
             val pinned = store?.loadPinnedRouterRsaSha256(sessionStorageKey).orEmpty()
             if (effectiveScheme == "https") {
+                val approvedMatches = !approvedRsaPinSha256.isNullOrBlank() &&
+                    approvedRsaPinSha256.equals(rsaSha256, ignoreCase = true)
                 if (pinned.isNotBlank() && pinned != rsaSha256) {
-                    log("Auth refused: HTTPS RSA fingerprint mismatch against pinned key")
-                    return@withContext DriverResult.Error(
-                        "تحذير أمني: بصمة مفتاح التشفير على HTTPS تغيرت عن المحفوظة سابقاً — تم إيقاف تسجيل الدخول لحماية كلمة المرور. يرجى التحقق من الراوتر قبل إعادة التثبيت."
-                    )
-                }
-                if (pinned.isBlank()) {
+                    if (!approvedMatches) {
+                        pendingRsaPinConfirmation = RsaPinPrompt(
+                            storageKey = sessionStorageKey,
+                            host = effectiveHost,
+                            scheme = effectiveScheme.uppercase(),
+                            sha256Hex = rsaSha256,
+                            groupedFingerprint = formatRsaFingerprintGrouped(rsaSha256),
+                            isKeyChange = true
+                        )
+                        log("Auth paused: HTTPS RSA key changed — awaiting explicit user re-pin confirmation")
+                        return@withContext DriverResult.Error(
+                            "تحذير أمني: بصمة مفتاح الراوتر تغيرت عن المحفوظة سابقاً. يرجى التحقق وإعادة التأكيد صراحة قبل تسجيل الدخول."
+                        )
+                    }
+                    // Defer overwrite until POST /UserLogin succeeds.
+                    pendingHttpsPinSha256 = rsaSha256
+                } else if (pinned.isBlank()) {
+                    if (!approvedMatches) {
+                        pendingRsaPinConfirmation = RsaPinPrompt(
+                            storageKey = sessionStorageKey,
+                            host = effectiveHost,
+                            scheme = effectiveScheme.uppercase(),
+                            sha256Hex = rsaSha256,
+                            groupedFingerprint = formatRsaFingerprintGrouped(rsaSha256),
+                            isKeyChange = false
+                        )
+                        log("Auth paused: awaiting explicit user confirmation of first-use RSA key")
+                        return@withContext DriverResult.Error(
+                            "يرجى تأكيد بصمة مفتاح الراوتر للمرة الأولى قبل إرسال كلمة المرور."
+                        )
+                    }
                     // Defer saving until POST /UserLogin succeeds so failed logins never pin a key.
                     pendingHttpsPinSha256 = rsaSha256
                 }
