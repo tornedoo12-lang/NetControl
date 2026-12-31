@@ -638,11 +638,31 @@ class ZyxelVmg3625Driver(
         }
 
         val loginBody: JSONObject = if (rsaKey.contains("BEGIN PUBLIC KEY")) {
+            val rsaSha256 = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(rsaKey.trim().toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            if (effectiveScheme == "https") {
+                store?.savePinnedRouterRsaSha256(sessionStorageKey, rsaSha256)
+            } else {
+                val pinned = store?.loadPinnedRouterRsaSha256(sessionStorageKey).orEmpty()
+                if (pinned.isBlank()) {
+                    log("Auth refused: no pinned HTTPS RSA fingerprint for HTTP login")
+                    return@withContext DriverResult.Error(
+                        "لم يتم إرسال كلمة المرور عبر HTTP لأنه لا توجد بصمة مفتاح RSA محفوظة من دخول HTTPS سابق."
+                    )
+                }
+                if (pinned != rsaSha256) {
+                    log("Auth refused: HTTP RSA fingerprint mismatch against pinned HTTPS key")
+                    return@withContext DriverResult.Error(
+                        "تحذير أمني: بصمة مفتاح التشفير على HTTP تختلف عن المحفوظة من HTTPS — تم إيقاف تسجيل الدخول لحماية كلمة المرور."
+                    )
+                }
+            }
             val generatedAesKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
             aesKey = generatedAesKey
             useAesEncryption = true
             runCatching {
-                log("Auth: RSA+AES-256-CBC (scheme=$effectiveScheme)")
+                log("Auth: RSA+AES-256-CBC (scheme=$effectiveScheme, pin=${rsaSha256.take(10)})")
                 encryptAes(innerPayload.toString(), generatedAesKey, rsaKey)
             }.getOrElse {
                 aesKey = null
@@ -1636,6 +1656,7 @@ class ZyxelVmg3625Driver(
                 val scanClient = client.newBuilder()
                     .readTimeout(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
                     .callTimeout(timeoutSec + 10L, java.util.concurrent.TimeUnit.SECONDS)
+                    .followRedirects(false)
                     .build()
                 runCatching {
                     val req = Request.Builder()
@@ -1973,6 +1994,7 @@ class ZyxelVmg3625Driver(
         val scanClient = client.newBuilder()
             .readTimeout(24, java.util.concurrent.TimeUnit.SECONDS)
             .callTimeout(34, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(false)
             .build()
         val rawText = runCatching {
             val req = Request.Builder()

@@ -417,6 +417,16 @@ class SecureStore(context: Context) {
         prefs.edit().putString("trusted_devices_$routerId", arr.toString()).apply()
     }
 
+    fun loadPinnedRouterRsaSha256(key: String): String? {
+        if (key.isBlank()) return null
+        return prefs.getString("rsa_pin_$key", null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun savePinnedRouterRsaSha256(key: String, sha256Hex: String) {
+        if (key.isBlank() || sha256Hex.isBlank()) return
+        prefs.edit().putString("rsa_pin_$key", sha256Hex.lowercase()).apply()
+    }
+
     fun loadDeviceHistory(routerId: String): List<com.personal.netcontrol.data.model.ConnectedDevice> {
         if (routerId.isBlank()) return emptyList()
         val raw = prefs.getString("dev_history_$routerId", null) ?: return emptyList()
