@@ -66,6 +66,41 @@ class ZyxelVmg3625Driver(
         internal fun formatRsaFingerprintGrouped(sha256Hex: String): String =
             sha256Hex.uppercase().chunked(4).joinToString(" ")
 
+        /**
+         * Returns candidate bandwidth choices ONLY when the router JSON actually exposes a `bandwidth` key.
+         * Never invents support when the field is absent.
+         */
+        internal fun resolveSupportedBandwidths(wlanObj: JSONObject, want5G: Boolean): List<String> {
+            if (!wlanObj.has("bandwidth")) return emptyList()
+            val current = wlanObj.optString("bandwidth", "").trim()
+            val base = if (want5G) listOf("20MHz", "40MHz", "80MHz") else listOf("20MHz", "40MHz")
+            return buildList {
+                if (current.isNotBlank()) add(current)
+                base.forEach { if (it !in this) add(it) }
+            }
+        }
+
+        /**
+         * Returns candidate SecurityMode choices ONLY when the router JSON actually exposes a `SecurityMode` key.
+         * If the router provides an explicit supported list key, uses it verbatim; otherwise includes current +
+         * experimental Zyxel V550 candidates (verified via readback on apply).
+         */
+        internal fun resolveSupportedSecurityModes(wlanObj: JSONObject): List<String> {
+            if (!wlanObj.has("SecurityMode")) return emptyList()
+            val current = wlanObj.optString("SecurityMode", "").trim()
+            val explicitRaw = listOf("SecurityModeSupported", "PossibleSecurityModes", "SecModesSupported")
+                .firstNotNullOfOrNull { k -> wlanObj.optString(k, "").trim().takeIf { it.isNotBlank() } }
+            val candidates = if (explicitRaw != null) {
+                explicitRaw.split(",", ";", "|").map { it.trim() }.filter { it.isNotBlank() }
+            } else {
+                listOf("WPA2-PSK", "WPA2WPA3-PSK", "WPA3-SAE")
+            }
+            return buildList {
+                if (current.isNotBlank()) add(current)
+                candidates.forEach { if (it !in this) add(it) }
+            }
+        }
+
         internal fun formatScanAgeLabel(rawScanTime: String, nowMs: Long = System.currentTimeMillis()): String {
             val cleaned = rawScanTime.trim()
             if (cleaned.isBlank()) return ""
@@ -1250,6 +1285,11 @@ class ZyxelVmg3625Driver(
             .distinct()
             .sorted()
 
+        val rawBandwidth = chosen.optString("bandwidth", "").trim()
+        val rawSecurityMode = chosen.optString("SecurityMode", "").trim()
+        val supportedBws = resolveSupportedBandwidths(chosen, want5G)
+        val supportedSecs = resolveSupportedSecurityModes(chosen)
+
         return DriverResult.Success(
             WifiBandConfig(
                 band = if (want5G) "5GHz" else "2.4GHz",
@@ -1262,7 +1302,11 @@ class ZyxelVmg3625Driver(
                 channel = if (chAuto) "Auto ($chVal)" else chVal,
                 standard = modeLabel,
                 txPowerPercent = readDouble(chosen, "TransmitPower", "X_ZYXEL_TxPower", "TxPower").toInt().takeIf { it in 10..100 } ?: 100,
-                possibleChannels = possible
+                possibleChannels = possible,
+                securityMode = rawSecurityMode,
+                bandwidth = rawBandwidth,
+                supportedSecurityModes = supportedSecs,
+                supportedBandwidths = supportedBws
             )
         )
     }
@@ -1305,6 +1349,18 @@ class ZyxelVmg3625Driver(
         val gotNum = Regex("\\d+").find(after.optString("channel", ""))?.value
         val channelOk = if (reqAuto) gotAuto else (reqNum == null || gotNum == reqNum)
         if (!channelOk) diffs.add("القناة")
+        if (config.bandwidth.isNotBlank() && after.has("bandwidth")) {
+            val gotBw = after.optString("bandwidth", "").trim()
+            if (!gotBw.equals(config.bandwidth.trim(), ignoreCase = true)) {
+                diffs.add("عرض القناة (${config.bandwidth} ≠ $gotBw)")
+            }
+        }
+        if (config.securityMode.isNotBlank() && after.has("SecurityMode")) {
+            val gotSec = after.optString("SecurityMode", "").trim()
+            if (!gotSec.equals(config.securityMode.trim(), ignoreCase = true)) {
+                diffs.add("وضع التشفير (${config.securityMode} ≠ $gotSec)")
+            }
+        }
 
         if (diffs.isEmpty()) return null
         return "الراوتر رجّع قيم مختلفة عن المطلوب: ${diffs.joinToString("، ")}. افتح صفحة الراوتر أو أرسل سجل التشخيص."
@@ -1344,6 +1400,14 @@ class ZyxelVmg3625Driver(
         val oldHide = matched?.optBoolean("wlHide", false) ?: false
         val oldMax = matched?.optInt("MaxAssociatedDevices", 32) ?: 32
         val oldWps = matched?.optBoolean("WPSEnable", false) ?: false
+        val oldBandwidth = matched?.optString("bandwidth", "").orEmpty().trim()
+        val oldSecurityMode = matched?.optString("SecurityMode", "").orEmpty().trim()
+        val bandwidthChanged = config.bandwidth.isNotBlank() &&
+            matched?.has("bandwidth") == true &&
+            !config.bandwidth.trim().equals(oldBandwidth, ignoreCase = true)
+        val securityModeChanged = config.securityMode.isNotBlank() &&
+            matched?.has("SecurityMode") == true &&
+            !config.securityMode.trim().equals(oldSecurityMode, ignoreCase = true)
 
         val isChannelOnly = matched != null &&
             config.ssid == oldSsid &&
@@ -1352,6 +1416,8 @@ class ZyxelVmg3625Driver(
             config.isHidden == oldHide &&
             config.maxClients == oldMax &&
             config.wpsEnabled == oldWps &&
+            !bandwidthChanged &&
+            !securityModeChanged &&
             (oldAuto != isAutoChannel || (explicitChannel != null && explicitChannel != oldChannel))
 
         suspend fun verifyOrError(): DriverResult<Unit> {
@@ -1386,6 +1452,12 @@ class ZyxelVmg3625Driver(
         if (config.wpsEnabled != oldWps) cloned.put("WPSEnable", config.wpsEnabled)
         cloned.put("MaxAssociatedDevices", config.maxClients.coerceIn(1, 32))
         cloned.put("X_ZYXEL_Wireless_Mode", zyxelMode)
+        if (bandwidthChanged) {
+            cloned.put("bandwidth", config.bandwidth.trim())
+        }
+        if (securityModeChanged) {
+            cloned.put("SecurityMode", config.securityMode.trim())
+        }
         cloned.put("AutoChannelEnable", isAutoChannel)
         if (!isAutoChannel && explicitChannel != null && explicitChannel > 0) {
             cloned.put("channel", explicitChannel)

@@ -505,7 +505,11 @@ data class WifiBandConfig(
     val channel: String = "Auto",
     val standard: String = "802.11b/g/n",
     val txPowerPercent: Int = 100,
-    val possibleChannels: List<Int> = emptyList()
+    val possibleChannels: List<Int> = emptyList(),
+    val securityMode: String = "",
+    val bandwidth: String = "",
+    val supportedSecurityModes: List<String> = emptyList(),
+    val supportedBandwidths: List<String> = emptyList()
 )
 
 data class ChannelScore(

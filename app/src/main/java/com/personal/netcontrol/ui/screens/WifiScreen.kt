@@ -114,6 +114,8 @@ fun WifiScreen(
     var wps by remember(activeBand) { mutableStateOf(activeBand.wpsEnabled) }
     var bandEnabled by remember(activeBand) { mutableStateOf(activeBand.enabled) }
     var selectedChannel by remember(bandIndex) { mutableStateOf(normalizeChannelChoice(activeBand.channel)) }
+    var selectedBandwidth by remember(activeBand) { mutableStateOf(activeBand.bandwidth) }
+    var selectedSecurityMode by remember(activeBand) { mutableStateOf(activeBand.securityMode) }
 
     var isScanningChannels by remember(bandIndex) { mutableStateOf(false) }
     var scanReport by remember(bandIndex) { mutableStateOf<ChannelScanReport?>(null) }
@@ -235,7 +237,7 @@ fun WifiScreen(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 104.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 132.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -331,6 +333,12 @@ fun WifiScreen(
                         StatusChip("أقصى أجهزة: ${activeBand.maxClients}", NcColors.SkyBlue)
                         StatusChip(if (activeBand.isHidden) "مخفية" else "ظاهرة", if (activeBand.isHidden) NcColors.WarningAmber else NcColors.SuccessGreen)
                         StatusChip(if (activeBand.wpsEnabled) "WPS مفعّل" else "WPS مغلق", nc.textSecondary)
+                        if (activeBand.bandwidth.isNotBlank()) {
+                            StatusChip("العرض: ${activeBand.bandwidth}", NcColors.CyanGlow)
+                        }
+                        if (activeBand.securityMode.isNotBlank()) {
+                            StatusChip(activeBand.securityMode, NcColors.SoftViolet)
+                        }
                     }
                     Spacer(Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -413,6 +421,55 @@ fun WifiScreen(
                                 )
                             }
                         }
+                        if (activeBand.supportedBandwidths.isNotEmpty()) {
+                            Text(
+                                text = "عرض القناة (Bandwidth) — تجريبي",
+                                color = NcColors.WarningAmber,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                activeBand.supportedBandwidths.forEach { bw ->
+                                    FilterChip(
+                                        selected = selectedBandwidth.equals(bw, ignoreCase = true),
+                                        onClick = { selectedBandwidth = bw },
+                                        label = { Text(bw, fontSize = 11.5.sp) }
+                                    )
+                                }
+                            }
+                        }
+                        if (activeBand.supportedSecurityModes.isNotEmpty()) {
+                            Text(
+                                text = "وضع التشفير / الأمان (WPA3 / SecurityMode) — تجريبي",
+                                color = NcColors.WarningAmber,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                activeBand.supportedSecurityModes.forEach { mode ->
+                                    FilterChip(
+                                        selected = selectedSecurityMode.equals(mode, ignoreCase = true),
+                                        onClick = { selectedSecurityMode = mode },
+                                        label = { Text(mode, fontSize = 11.5.sp) }
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "تحذير: غيّر قيمة واحدة فقط في كل حفظ (يفضّل البقاء على 2.4GHz أثناء تجربة 5GHz). سيتم التحقق بإعادة قراءة الإعداد من الراوتر بعد الحفظ.",
+                                color = NcColors.WarningAmber.copy(alpha = 0.9f),
+                                fontSize = 10.sp
+                            )
+                        }
                         SwitchRow("إخفاء الشبكة", "لن تظهر عند البحث عن الشبكات", isHidden) { isHidden = it }
                         SwitchRow("WPS (اتصال سريع)", "يفضّل إيقافه لزيادة الأمان", wps) { wps = it }
                         if (bandIndex == 1) {
@@ -434,7 +491,9 @@ fun WifiScreen(
                                             isHidden = isHidden,
                                             wpsEnabled = wps,
                                             enabled = bandEnabled,
-                                            channel = selectedChannel
+                                            channel = selectedChannel,
+                                            bandwidth = selectedBandwidth,
+                                            securityMode = selectedSecurityMode
                                         )
                                     )
                                     isEditing = false
